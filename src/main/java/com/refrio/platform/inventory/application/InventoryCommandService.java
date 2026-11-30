@@ -50,7 +50,7 @@ public class InventoryCommandService {
         String received=cmd.receptionDate()==null||cmd.receptionDate().isBlank()
             ?LocalDate.now(ZoneId.of("America/Lima")).toString():cmd.receptionDate();
         var batch=new StockBatch(id,cmd.productId(),cmd.quantity(),cmd.weight(),received,
-            cmd.expirationDate(),cmd.supplier(),cmd.location(),"Disponible",actor.role(),cmd.notes());
+            cmd.expirationDate(),cmd.supplier(),cmd.location(),"Disponible",actor.inventoryAudience(),cmd.notes());
         batches.save(batch);
         products.save(product.withStockAdjustment(cmd.quantity()),actor.role());
         publisher.publish("Lote registrado",id,"Inventory & FEFO",actor,"SUCCESS",
@@ -60,12 +60,12 @@ public class InventoryCommandService {
     @Transactional public InventoryLoss recordLoss(RecordLossCommand cmd,AuthenticatedUser actor){
         lock.acquire();
         StockBatch batch=batches.findById(cmd.batchId()).orElseThrow(()->new DomainException("Lote inexistente"));
-        if(!actor.role().equals(batch.audience()))throw new ForbiddenOperationException("El lote no pertenece a tu almacén");
+        if(!actor.inventoryAudience().equals(batch.audience()))throw new ForbiddenOperationException("El lote no pertenece a tu almacén");
         InventoryProduct product=products.findById(batch.productId(),actor.role())
             .orElseThrow(()->new DomainException("Producto inexistente"));
         StockBatch updated=batch.debit(cmd.quantity());
         InventoryProduct adjusted=product.withStockAdjustment(-cmd.quantity());
-        var loss=InventoryLoss.record(batch.id(),batch.productId(),cmd.quantity(),cmd.cause(),actor.role());
+        var loss=InventoryLoss.record(batch.id(),batch.productId(),cmd.quantity(),cmd.cause(),actor.inventoryAudience());
         batches.save(updated);products.save(adjusted,actor.role());losses.append(loss);
         publisher.publish("Merma registrada",batch.id(),"Inventory & FEFO",actor,"SUCCESS",
             cmd.quantity()+" unidades retiradas: "+cmd.cause(),actor.role());
@@ -76,7 +76,7 @@ public class InventoryCommandService {
         InventoryProduct product=products.findById(cmd.productId(),actor.role())
             .orElseThrow(()->new DomainException("Producto inexistente"));
         InventoryProduct updated=product.withTemperature(cmd.value());
-        TemperatureReading reading=TemperatureReading.capture(cmd.productId(),actor.role(),cmd.value());
+        TemperatureReading reading=TemperatureReading.capture(cmd.productId(),actor.inventoryAudience(),cmd.value());
         products.save(updated,actor.role());telemetry.append(reading);
         publisher.publish("Lectura manual registrada",cmd.productId(),"Storage & Telemetry",actor,"SUCCESS",
             cmd.value()+" °C",actor.role());

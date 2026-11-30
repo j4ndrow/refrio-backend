@@ -46,6 +46,15 @@ public class OperationsApplicationService {
  }
  public ArrayNode visible(String key,ArrayNode data,AuthenticatedUser user){
   if(user.supervisor())return data;
+  if(user.operator()){
+   if(!"shipments".equals(key))return data;
+   ArrayNode own=store.array();
+   for(JsonNode shipment:data){
+    String responsible=shipment.path("trackingOperatorId").asText("");
+    if(responsible.isBlank()||responsible.equals(String.valueOf(user.id())))own.add(shipment);
+   }
+   return own;
+  }
   ArrayNode result=store.array();
   for(JsonNode x:data){String audience=x.path("audience").asText("Supervisor");
    boolean allowed=switch(key){
@@ -74,13 +83,13 @@ public class OperationsApplicationService {
   ObjectNode response=store.object();response.set("result",result==null?NullNode.getInstance():result);response.set("data",snapshot(user));return response;
  }
  private JsonNode saveProduct(JsonNode input,JsonNode existingId,AuthenticatedUser actor){
-  ObjectNode product=store.copy(input);String id=existingId.isNull()?"":text(existingId);String table=actor.supervisor()?"inventory":"bodeguero-inventory";
+  ObjectNode product=store.copy(input);String id=existingId.isNull()?"":text(existingId);String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
   if(id.isBlank())id="PRD-"+UUID.randomUUID().toString().substring(0,8).toUpperCase();
   String name=text(product.path("name"));if(name.isBlank())throw new DomainException("El nombre del producto es obligatorio");
   if(!existingId.isNull()&&!store.find(table,id).isPresent())throw new DomainException("Producto inexistente");
   product.put("id",id);if(!product.has("stock"))product.put("stock",existingId.isNull()?"0":store.get(table,id).path("stock").asText("0"));
   if(!product.has("temp"))product.put("temp","4°C");if(!product.has("exp"))product.put("exp","");
-  if(!product.has("warehouse"))product.put("warehouse",actor.supervisor()?"Almacén principal":"Bodega principal");
+  if(!product.has("warehouse"))product.put("warehouse",actor.warehouseStaff()?"Almacén principal":"Bodega principal");
   InventoryProduct domainProduct=new InventoryProduct(id,name,text(product.path("category")),
       text(product.path("stock")),text(product.path("temp")),text(product.path("exp")),
       text(product.path("warehouse")),product.path("status").asText(null),
@@ -89,23 +98,23 @@ public class OperationsApplicationService {
   event("Producto guardado",id,"Inventory & FEFO",actor,"SUCCESS","Registro de producto",actor.role());return TextNode.valueOf(id);
  }
  private JsonNode registerBatch(JsonNode input,AuthenticatedUser actor){
-  ObjectNode batch=store.copy(input);String productId=text(batch.path("productId"));String table=actor.supervisor()?"inventory":"bodeguero-inventory";
+  ObjectNode batch=store.copy(input);String productId=text(batch.path("productId"));String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
   ObjectNode product=store.get(table,productId);int quantity=integer(batch.path("quantity"));if(quantity<=0)throw new DomainException("La cantidad debe ser mayor que cero");
   String expiration=text(batch.path("expirationDate"));try{LocalDate.parse(expiration);}catch(Exception e){throw new DomainException("La fecha de vencimiento debe tener formato YYYY-MM-DD");}
   String id=batch.path("id").asText("");if(id.isBlank())id="BT-"+UUID.randomUUID().toString().substring(0,8).toUpperCase();
   if(store.find("batches",id).isPresent())throw new DomainException("El lote ya existe");
-  batch.put("id",id);batch.put("audience",actor.role());batch.put("status",batch.path("status").asText("Disponible"));
+  batch.put("id",id);batch.put("audience",actor.inventoryAudience());batch.put("status",batch.path("status").asText("Disponible"));
   batch.put("receptionDate",batch.path("receptionDate").asText(LocalDate.now(ZoneId.of("America/Lima")).toString()));
   StockBatch newBatch=new StockBatch(id,productId,quantity,batch.path("weight").asText(null),
       batch.path("receptionDate").asText(),expiration,batch.path("supplier").asText(null),
-      batch.path("location").asText(null),batch.path("status").asText(),actor.role(),batch.path("notes").asText(null));
+      batch.path("location").asText(null),batch.path("status").asText(),actor.inventoryAudience(),batch.path("notes").asText(null));
   batchRepository.save(newBatch);
   InventoryProduct current=productRepository.findById(productId,actor.role()).orElseThrow(()->new DomainException("Producto inexistente"));
   productRepository.save(current.withStockAdjustment(quantity),actor.role());
   event("Lote registrado",id,"Inventory & FEFO",actor,"SUCCESS","Ingreso de "+quantity+" unidades",actor.role());return NullNode.getInstance();
  }
  private JsonNode createShipment(JsonNode input,AuthenticatedUser actor){
-  supervisor(actor);String clientId=text(input.path("clientId"));ObjectNode client=store.get("clients",clientId);
+  warehouseStaff(actor);String clientId=text(input.path("clientId"));ObjectNode client=store.get("clients",clientId);
   String recipient=text(client.path("recipientId"));String expected=text(input.path("expectedRecipientId"));
   if(recipient.isBlank())throw new DomainException("El cliente no tiene usuario destinatario");
   if(!recipientIdentities.isExistingMinorista(recipient))throw new DomainException("El cliente debe tener un usuario Minorista registrado y válido");
@@ -128,12 +137,22 @@ public class OperationsApplicationService {
   shipment.put("product",productName);shipment.put("route",route.label());
   shipment.put("temperature","4°C");shipment.put("eta",text(input.path("eta")));shipment.put("driver",text(input.path("driver")));shipment.put("vehicle",text(input.path("vehicle")));
   shipment.put("clientId",clientId);shipment.put("clientName",text(client.path("name")));shipment.put("recipientId",recipient);
+  if(actor.operator())shipment.put("trackingOperatorId",String.valueOf(actor.id()));
   shipment.set("allocations",allocations(plan));shipment.put("status","Preparing");shipment.put("createdAt",now());
   ArrayNode timeline=store.array();timeline.add(timelineEntry("Preparing"));shipment.set("timeline",timeline);store.put("shipments",shipment);
   event("Despacho creado",id,"Operations",actor,"SUCCESS","Picking FEFO confirmado; "+plan.size()+" lotes",actor.role());return TextNode.valueOf(id);
  }
  private JsonNode advanceShipment(String id,AuthenticatedUser actor){
-  supervisor(actor);
+  warehouseStaff(actor);
+  if(actor.operator()){
+   ObjectNode document=store.get("shipments",id);
+   String responsible=text(document.path("trackingOperatorId"));
+   if(!responsible.isBlank()&&!responsible.equals(String.valueOf(actor.id())))
+    throw new ForbiddenOperationException("El envío está asignado a otro operario");
+   if(responsible.isBlank()){
+    document.put("trackingOperatorId",String.valueOf(actor.id()));store.put("shipments",document);
+   }
+  }
   ShipmentAggregate current=shipmentRepository.findById(id).orElseThrow(()->new DomainException("Despacho inexistente"));
   ShipmentAggregate advanced=current.advance();String next=advanced.status();
   shipmentRepository.save(advanced);
@@ -155,21 +174,21 @@ public class OperationsApplicationService {
  }
  private JsonNode recordLoss(String batchId,int quantity,String cause,AuthenticatedUser actor){
   if(quantity<=0||cause.isBlank())throw new DomainException("Indica cantidad y causa de la merma");ObjectNode batch=store.get("batches",batchId);
-  if(!actor.role().equals(text(batch.path("audience"))))throw new ForbiddenOperationException("El lote no pertenece a este rol");
+  if(!actor.inventoryAudience().equals(text(batch.path("audience"))))throw new ForbiddenOperationException("El lote no pertenece a este rol");
   if(quantity>integer(batch.path("quantity")))throw new DomainException("La merma excede las existencias");
   StockBatch currentBatch=batchRepository.findById(batchId).orElseThrow(()->new DomainException("Lote inexistente"));
   batchRepository.save(currentBatch.debit(quantity));
   String productId=currentBatch.productId();
   InventoryProduct currentProduct=productRepository.findById(productId,actor.role()).orElseThrow(()->new DomainException("Producto inexistente"));
   productRepository.save(currentProduct.withStockAdjustment(-quantity),actor.role());
-  ObjectNode loss=store.object();loss.put("id",UUID.randomUUID().toString());loss.put("batchId",batchId);loss.put("productId",productId);loss.put("quantity",quantity);loss.put("cause",cause);loss.put("at",now());loss.put("audience",actor.role());store.put("losses",loss);
+  ObjectNode loss=store.object();loss.put("id",UUID.randomUUID().toString());loss.put("batchId",batchId);loss.put("productId",productId);loss.put("quantity",quantity);loss.put("cause",cause);loss.put("at",now());loss.put("audience",actor.inventoryAudience());store.put("losses",loss);
   event("Merma registrada",batchId,"Inventory & FEFO",actor,"WARNING",quantity+" unidades. Causa: "+cause,actor.role());return NullNode.getInstance();
  }
  private JsonNode recordTemperature(String productId,double value,AuthenticatedUser actor){
-  if(!Double.isFinite(value)||value < -100||value > 100)throw new DomainException("Lectura de temperatura inválida");String table=actor.supervisor()?"inventory":"bodeguero-inventory";
+  if(!Double.isFinite(value)||value < -100||value > 100)throw new DomainException("Lectura de temperatura inválida");String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
   InventoryProduct currentProduct=productRepository.findById(productId,actor.role()).orElseThrow(()->new DomainException("Producto inexistente"));
   productRepository.save(currentProduct.withTemperature(value),actor.role());
-  ObjectNode reading=store.object();reading.put("id",UUID.randomUUID().toString());reading.put("productId",productId);reading.put("audience",actor.role());reading.put("value",value);reading.put("at",now());store.put("telemetry",reading);
+  ObjectNode reading=store.object();reading.put("id",UUID.randomUUID().toString());reading.put("productId",productId);reading.put("audience",actor.inventoryAudience());reading.put("value",value);reading.put("at",now());store.put("telemetry",reading);
   event("Lectura manual registrada",productId,"Storage & Telemetry",actor,"SUCCESS",value+" °C",actor.role());return NullNode.getInstance();
  }
  private JsonNode updateIncident(ArrayNode args,AuthenticatedUser actor){
@@ -199,7 +218,7 @@ public class OperationsApplicationService {
  private static double number(JsonNode x){try{return Double.parseDouble(text(x));}catch(Exception e){throw new DomainException("Se necesita un número válido");}}
  private static LocalDate date(JsonNode x){try{return LocalDate.parse(text(x));}catch(Exception e){return null;}}
  private static String now(){return Instant.now().toString();}
- private static void supervisor(AuthenticatedUser actor){if(!actor.supervisor())throw new ForbiddenOperationException("Esta operación requiere rol Supervisor");}
+ private static void warehouseStaff(AuthenticatedUser actor){if(!actor.warehouseStaff())throw new ForbiddenOperationException("Esta operación requiere rol Supervisor u Operario");}
  private ObjectNode timelineEntry(String status){ObjectNode t=store.object();t.put("status",status);t.put("at",now());return t;}
  private ArrayNode allocations(List<Allocation> values){ArrayNode out=store.array();values.forEach(a->{ObjectNode n=store.object();n.put("batchId",a.batchId());n.put("productId",a.productId());n.put("quantity",a.quantity());out.add(n);});return out;}
  private List<Allocation> toAllocations(JsonNode nodes){if(!nodes.isArray())throw new DomainException("Se esperaba un arreglo de lotes");List<Allocation> a=new ArrayList<>();for(JsonNode n:nodes)a.add(new Allocation(text(n.path("batchId")),text(n.path("productId")),integer(n.path("quantity"))));return a;}

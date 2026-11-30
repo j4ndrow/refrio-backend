@@ -16,19 +16,19 @@ public class OperationsQueryService {
         this.shipments=shipments;this.partners=partners;
     }
     @Transactional(readOnly=true) public List<ShipmentAggregate> shipments(AuthenticatedUser user){
-        return shipments.findAll().stream().filter(s->user.supervisor()||String.valueOf(user.id()).equals(s.recipientId())).toList();
+        return shipments.findAll().stream().filter(s->user.warehouseStaff()||String.valueOf(user.id()).equals(s.recipientId())).toList();
     }
     @Transactional(readOnly=true) public ShipmentAggregate shipment(AuthenticatedUser user,String id){
         ShipmentAggregate s=shipments.findById(id).orElseThrow(()->new DomainException("Despacho inexistente"));
-        if(!s.canReceive(user.id(),user.supervisor()))throw new ForbiddenOperationException("No autorizado a consultar este despacho");
+        if(!s.canReceive(user.id(),user.warehouseStaff()))throw new ForbiddenOperationException("No autorizado a consultar este despacho");
         return s;
     }
     @Transactional(readOnly=true) public List<ClientAggregate> clients(AuthenticatedUser user){
-        if(!user.supervisor())throw new ForbiddenOperationException("Solo supervisores pueden consultar clientes");
+        if(!user.warehouseStaff())throw new ForbiddenOperationException("Solo el equipo de almacén puede consultar clientes");
         return partners.clients();
     }
     @Transactional(readOnly=true) public List<SupplierAggregate> suppliers(AuthenticatedUser user){
-        if(!user.supervisor())throw new ForbiddenOperationException("Solo supervisores pueden consultar proveedores");
+        if(!user.warehouseStaff())throw new ForbiddenOperationException("Solo el equipo de almacén puede consultar proveedores");
         return partners.suppliers();
     }
 }

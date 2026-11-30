@@ -19,7 +19,7 @@ public class InventoryProductRepositoryAdapter implements InventoryProductReposi
     }
     private Products select(String audience) {
         return switch (audience) {
-            case "Supervisor" -> supervisor;
+            case "Supervisor", "Operario" -> supervisor;
             case "Minorista" -> minorista;
             default -> throw new DomainException("Audiencia inválida");
         };

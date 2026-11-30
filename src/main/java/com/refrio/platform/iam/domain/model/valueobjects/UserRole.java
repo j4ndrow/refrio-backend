@@ -1,7 +1,7 @@
 package com.refrio.platform.iam.domain.model.valueobjects;
 import com.refrio.platform.shared.domain.DomainException;
 public enum UserRole {
-    SUPERVISOR("Supervisor"), MINORISTA("Minorista");
+    SUPERVISOR("Supervisor"), OPERARIO("Operario"), MINORISTA("Minorista");
     private final String wire;
     UserRole(String wire){this.wire=wire;}
     public String wire(){return wire;}
