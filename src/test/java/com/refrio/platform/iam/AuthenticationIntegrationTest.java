@@ -23,5 +23,22 @@ class AuthenticationIntegrationTest {
   String token=mapper.readTree(result).path("token").asText();
   mvc.perform(get("/api/session").header("Authorization","Bearer "+token)).andExpect(status().isOk()).andExpect(jsonPath("$.username").value(name)).andExpect(jsonPath("$.password").doesNotExist());
   mvc.perform(get("/api/session")).andExpect(status().isUnauthorized());
+  String planUrl="/api/v1/iam/users/me/demo-plan";
+  mvc.perform(post(planUrl).contentType(MediaType.APPLICATION_JSON).content("{\"plan\":\"Profesional\"}"))
+      .andExpect(status().isUnauthorized());
+  mvc.perform(post(planUrl).header("Authorization","Bearer "+token).contentType(MediaType.APPLICATION_JSON)
+      .content("{\"plan\":\"Profesional\"}"))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.plan").value("Profesional"))
+      .andExpect(jsonPath("$.mode").value("SIMULATED"));
+  mvc.perform(get("/api/session").header("Authorization","Bearer "+token))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.subscriptionPlan").value("Profesional"));
+  mvc.perform(post(planUrl).header("Authorization","Bearer "+token).contentType(MediaType.APPLICATION_JSON)
+      .content("{\"plan\":\"Inexistente\"}"))
+      .andExpect(status().isBadRequest());
+  mvc.perform(post(planUrl).header("Authorization","Bearer "+token).contentType(MediaType.APPLICATION_JSON)
+      .content("{\"plan\":\"Basico\"}"))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.plan").value("Basico"));
+  mvc.perform(get("/api/session").header("Authorization","Bearer "+token))
+      .andExpect(status().isOk()).andExpect(jsonPath("$.subscriptionPlan").value("Basico"));
  }
 }
