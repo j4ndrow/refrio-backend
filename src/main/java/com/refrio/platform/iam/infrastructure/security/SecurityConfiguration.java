@@ -13,7 +13,7 @@ import java.util.*;
 @Configuration
 public class SecurityConfiguration {
  @Bean PasswordEncoder encoder(){return new BCryptPasswordEncoder(12);}
- @Bean CorsConfigurationSource cors(@Value("${app.security.allowed-origins:http://localhost:4200}") String origins){
+ @Bean UrlBasedCorsConfigurationSource corsConfigurationSource(@Value("${app.security.allowed-origins:http://localhost:4200}") String origins){
   CorsConfiguration cfg=new CorsConfiguration();cfg.setAllowedOriginPatterns(Arrays.stream(origins.split(",")).map(String::trim).toList());
   cfg.setAllowedHeaders(List.of("Authorization","Content-Type","Accept"));cfg.setAllowedMethods(List.of("GET","POST","PUT","PATCH","DELETE","OPTIONS"));
   cfg.setAllowCredentials(false);cfg.setMaxAge(3600L);
