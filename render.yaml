@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: refrio-backend-j4ndrow
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: main
+    autoDeployTrigger: 'off'
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: DATABASE_URL
+        value: jdbc:postgresql://dpg-dc6tbbfavr4c73fqf120-a:5432/refrio_tfaw
+      - key: DB_USER
+        fromDatabase:
+          name: refrio-db-personal
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: refrio-db-personal
+          property: password
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://j4ndrow.github.io
+
+databases:
+  - name: refrio-db-personal
+    plan: free
+    region: oregon
+    postgresMajorVersion: '16'
+    databaseName: refrio_tfaw
+    user: refrio_tfaw_user
+    ipAllowList: []
