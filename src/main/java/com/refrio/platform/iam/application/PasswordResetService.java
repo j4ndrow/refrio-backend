@@ -54,6 +54,8 @@ public class PasswordResetService {
                 .setParameter("email", email.trim().toLowerCase(java.util.Locale.ROOT))
                 .setMaxResults(1).getResultList();
         if (users.isEmpty()) return;
+        long recent=em.createQuery("select count(t) from PasswordResetTokenEntity t where t.userId = :id and t.createdAt > :since",Long.class).setParameter("id",users.get(0).id).setParameter("since",Instant.now().minusSeconds(60)).getSingleResult();
+        if(recent>0)return;
         byte[] bytes = new byte[32];random.nextBytes(bytes);
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         var entry=new PasswordResetTokenEntity();
@@ -61,21 +63,23 @@ public class PasswordResetService {
         entry.tokenHash=sha256(token);
         entry.expiresAt=Instant.now().plusSeconds(900);
         resets.save(entry);
-        String url=publicUrl.replaceAll("/+$", "")+"/reset-password?token="+token;
+        String url=publicUrl.replaceAll("/+$", "")+"/#/reset-password?token="+token;
         var message=new SimpleMailMessage();
         message.setTo(users.get(0).email);
         message.setFrom(from);
         message.setSubject("Refrio: restablecer contraseña");
         message.setText("Si solicitaste recuperar el acceso, abre este enlace (caduca en 15 minutos):\n"+url+"\nSi no lo solicitaste, ignora este correo.");
-        sender.send(message); // On failure, transaction rolls back; never simulate email delivery.
+        try { sender.send(message); } catch (org.springframework.mail.MailException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"No se pudo enviar el correo. Inténtalo más tarde.");
+        }
     }
 
     @Transactional
     public void confirm(String token, String newPassword) {
         if (token==null || !token.matches("[A-Za-z0-9_-]{43}"))
             throw new DomainException("Enlace de recuperación inválido");
-        if (newPassword==null || newPassword.length()<8 || newPassword.length()>72)
-            throw new DomainException("La contraseña debe tener de 8 a 72 caracteres");
+        if (newPassword==null || newPassword.length()<8 || newPassword.getBytes(StandardCharsets.UTF_8).length>72)
+            throw new DomainException("La contraseña debe tener al menos 8 caracteres y no ser demasiado larga.");
         var entry=resets.findByTokenHashAndUsedAtIsNull(sha256(token))
                 .orElseThrow(()->new DomainException("Enlace inválido o ya utilizado"));
         if (!entry.expiresAt.isAfter(Instant.now()))
@@ -84,6 +88,7 @@ public class PasswordResetService {
         if(user==null)throw new DomainException("Cuenta inexistente");
         user.passwordHash=encoder.encode(newPassword);
         entry.usedAt=Instant.now();
+        em.createQuery("update PasswordResetTokenEntity t set t.usedAt = :now where t.userId = :id and t.usedAt is null").setParameter("now",Instant.now()).setParameter("id",entry.userId).executeUpdate();
         // La escritura JPA y el uso único se confirman en la misma transacción.
     }
 

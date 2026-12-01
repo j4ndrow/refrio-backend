@@ -22,6 +22,8 @@ public class InventoryCommandService {
     private final TemperatureReadingRepository telemetry;
     private final UnitOfWorkLock lock;
     private final OperationalEventPublisher publisher;
+    @org.springframework.beans.factory.annotation.Autowired private RetailOwnership ownership;
+    @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.alerting.application.OperationalRiskService risks;
     public InventoryCommandService(InventoryProductRepository products,StockBatchRepository batches,
         InventoryLossRepository losses,TemperatureReadingRepository telemetry,UnitOfWorkLock lock,
         OperationalEventPublisher publisher) {
@@ -37,12 +39,13 @@ public class InventoryCommandService {
             "4°C",cmd.expirationDate()==null?"":cmd.expirationDate(),
             cmd.warehouse()==null?"Almacén principal":cmd.warehouse(),"Active",null)
             .withTemperature(cmd.initialTemperature());
-        products.save(product,actor.role());
+        products.save(product,actor.role());if(ownership!=null)ownership.mark(actor.warehouseStaff()?"inventory":"bodeguero-inventory",id,actor);
         publisher.publish("Producto creado",id,"Inventory & FEFO",actor,"SUCCESS","Alta de producto",actor.role());
         return product;
     }
     @Transactional public StockBatch register(RegisterBatchCommand cmd,AuthenticatedUser actor){
         lock.acquire();
+        if(ownership!=null)ownership.requireProduct(cmd.productId(),actor);
         InventoryProduct product=products.findById(cmd.productId(),actor.role())
             .orElseThrow(()->new DomainException("Producto inexistente"));
         if(cmd.quantity()<=0)throw new DomainException("La cantidad debe ser positiva");
@@ -51,7 +54,7 @@ public class InventoryCommandService {
             ?LocalDate.now(ZoneId.of("America/Lima")).toString():cmd.receptionDate();
         var batch=new StockBatch(id,cmd.productId(),cmd.quantity(),cmd.weight(),received,
             cmd.expirationDate(),cmd.supplier(),cmd.location(),"Disponible",actor.inventoryAudience(),cmd.notes());
-        batches.save(batch);
+        batches.save(batch);if(ownership!=null)ownership.mark("batches",id,actor);
         products.save(product.withStockAdjustment(cmd.quantity()),actor.role());
         publisher.publish("Lote registrado",id,"Inventory & FEFO",actor,"SUCCESS",
             "Ingreso de "+cmd.quantity()+" unidades",actor.role());
@@ -59,6 +62,7 @@ public class InventoryCommandService {
     }
     @Transactional public InventoryLoss recordLoss(RecordLossCommand cmd,AuthenticatedUser actor){
         lock.acquire();
+        if(ownership!=null)ownership.requireBatch(cmd.batchId(),actor);
         StockBatch batch=batches.findById(cmd.batchId()).orElseThrow(()->new DomainException("Lote inexistente"));
         if(!actor.inventoryAudience().equals(batch.audience()))throw new ForbiddenOperationException("El lote no pertenece a tu almacén");
         InventoryProduct product=products.findById(batch.productId(),actor.role())
@@ -78,6 +82,7 @@ public class InventoryCommandService {
         InventoryProduct updated=product.withTemperature(cmd.value());
         TemperatureReading reading=TemperatureReading.capture(cmd.productId(),actor.inventoryAudience(),cmd.value());
         products.save(updated,actor.role());telemetry.append(reading);
+        if(risks!=null)risks.evaluateTemperature(cmd.productId(),actor.inventoryAudience(),cmd.value());
         publisher.publish("Lectura manual registrada",cmd.productId(),"Storage & Telemetry",actor,"SUCCESS",
             cmd.value()+" °C",actor.role());
         return reading;

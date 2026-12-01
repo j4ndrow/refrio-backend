@@ -100,8 +100,8 @@ public class OperationalRiskService {
     public void verifyResolution(String alertId){
         var a=store.find("alerts",alertId);
         if(a.isEmpty())return;
-        if(a.get().path("riskActive").asBoolean(false)&&"TEMPERATURE_OUT_OF_RANGE".equals(str(a.get(),"ruleId")))
-            throw new DomainException("Registra una nueva temperatura dentro del rango antes de cerrar la incidencia.");
+        if(a.get().path("riskActive").asBoolean(false)&&Set.of("TEMPERATURE_OUT_OF_RANGE","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DELAYED").contains(str(a.get(),"ruleId")))
+            throw new DomainException("La condición de riesgo continúa activa. Corrígela y vuelve a verificar antes de cerrar la incidencia.");
     }
     @Transactional public void evaluateAll(){
         lock.acquire();evaluateLocked();
@@ -110,7 +110,7 @@ public class OperationalRiskService {
         Instant at=Instant.now();LocalDate today=LocalDate.now(LIMA);
         Map<String,JsonNode> latest=new HashMap<>();
         for(JsonNode reading:store.all("telemetry")){
-            if(!reading.path("value").isNumber())continue;
+            if(!reading.path("value").isNumber()||reading.hasNonNull("shipmentId"))continue;
             String k=str(reading,"audience")+"|"+str(reading,"productId");
             JsonNode before=latest.get(k);if(before==null||str(reading,"at").compareTo(str(before,"at"))>0)latest.put(k,reading);
         }
@@ -141,10 +141,72 @@ public class OperationalRiskService {
             String id=str(s,"id");if(id.isBlank())continue;
             if(!activeShipment(s))risk("AMBIENT_HEAT",id,"Supervisor","Medium","Riesgo ambiental","","","",false);
             boolean delayed=activeShipment(s)&&("Delayed".equals(str(s,"status"))||overdue(str(s,"eta"),at));
+            boolean paused=activeShipment(s)&&s.path("readingInterrupted").asBoolean(false);
+            risk("SHIPMENT_NO_SIGNAL",id,"Supervisor","Medium","Lecturas interrumpidas","No se reciben lecturas del despacho.","Restablecer el simulador y verificar la temperatura.",str(s,"route"),paused);
             risk("SHIPMENT_DELAYED",id,"Supervisor","Medium","Despacho retrasado",
                 "El despacho "+id+" superó su hora estimada o fue marcado como retrasado.",
                 "Actualizar la llegada prevista y comprobar la cadena de frío.",str(s,"route"),delayed);
         }
+    }
+    public void configureShipment(String id,String mode,AuthenticatedUser actor){
+        ObjectNode shipment=authorizedShipment(id,actor);
+        if(!Set.of("normal","risk","offline","off").contains(mode))throw new DomainException("Selecciona un escenario válido.");
+        if(!"In Transit".equals(str(shipment,"status"))&&!"Delayed".equals(str(shipment,"status"))&&!"Awaiting Receipt".equals(str(shipment,"status")))throw new DomainException("La simulación de transporte se habilita al iniciar el despacho.");
+        if("off".equals(mode)){
+            if(store.find("shipment-simulations",id).isPresent())store.delete("shipment-simulations",id);
+            shipment.put("simulationMode","off");store.put("shipments",shipment);return;
+        }
+        store.put("shipment-simulations",store.object().put("id",id).put("mode",mode));
+        shipment.put("simulationMode",mode);shipment.put("readingInterrupted","offline".equals(mode));store.put("shipments",shipment);
+        simulateShipment(id,mode);
+    }
+    public ObjectNode authorizedShipment(String id,AuthenticatedUser actor){
+        if(!actor.warehouseStaff())throw new com.refrio.platform.shared.domain.ForbiddenOperationException("Solo el equipo de almacén puede actualizar el despacho.");
+        ObjectNode shipment=store.get("shipments",id);
+        String assigned=str(shipment,"trackingOperatorId");
+        if(actor.operator()&&!assigned.isBlank()&&!assigned.equals(String.valueOf(actor.id())))throw new com.refrio.platform.shared.domain.ForbiddenOperationException("Este despacho pertenece a otro operario.");
+        if(actor.operator()&&assigned.isBlank()){shipment.put("trackingOperatorId",String.valueOf(actor.id()));store.put("shipments",shipment);}
+        return shipment;
+    }
+    private void simulateShipment(String id,String mode){
+        var found=store.find("shipments",id);
+        if(found.isEmpty()||!Set.of("In Transit","Delayed","Awaiting Receipt").contains(str(found.get(),"status"))){
+            if(store.find("shipment-simulations",id).isPresent())store.delete("shipment-simulations",id);return;
+        }
+        ObjectNode s=found.get();
+        if("offline".equals(mode))return;
+        boolean bad=false;double sum=0;int count=0;
+        for(JsonNode a:s.path("allocations")){
+            String productId=str(a,"productId"),batchId=str(a,"batchId");
+            var product=store.find("inventory",productId);
+            if(product.isEmpty())continue;
+            Range r=range(str(product.get(),"category"));
+            double value="risk".equals(mode)?r.max()+3:(r.min()+r.max())/2;
+            bad|=!r.contains(value);sum+=value;count++;
+            store.put("telemetry",store.object().put("id",UUID.randomUUID().toString()).put("shipmentId",id)
+                .put("batchId",batchId).put("productId",productId).put("audience","Supervisor")
+                .put("value",value).put("at",now()).put("source","SIMULATED").put("inRange",r.contains(value)));
+        }
+        if(count==0)return;
+        s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());s.put("readingInterrupted",false);store.put("shipments",s);
+        event("Lectura de despacho simulada",id,"Lecturas por lote registradas (simulación académica).","Storage & Telemetry","SUCCESS","Supervisor","SHIPMENT_READING");
+        risk("SHIPMENT_TEMPERATURE",id,"Supervisor","Critical","Riesgo térmico del despacho",
+            "Se detectó una lectura fuera del rango de referencia de la carga.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
+    }
+    public void releaseBatch(String id,String justification,AuthenticatedUser actor){
+        if(!actor.supervisor())throw new com.refrio.platform.shared.domain.ForbiddenOperationException("Solo un Supervisor puede liberar lotes.");
+        if(justification==null||justification.isBlank())throw new DomainException("Describe la inspección que justifica la liberación.");
+        ObjectNode b=store.get("batches",id);
+        if(!"Supervisor".equals(str(b,"audience"))||!"Inmovilizado".equals(str(b,"status"))||b.path("quantity").asInt()<=0)throw new DomainException("El lote no está disponible para liberación.");
+        if(!LocalDate.parse(str(b,"expirationDate")).isAfter(LocalDate.now(LIMA)))throw new DomainException("Un lote vencido no puede liberarse.");
+        String product=str(b,"productId");
+        for(JsonNode a:store.all("alerts")){
+            if(!"Supervisor".equals(str(a,"audience"))||!Set.of(id,product).contains(str(a,"aggregateId"))||!"Critical".equals(str(a,"severity")))continue;
+            var inc=store.find("incidents",str(a,"id"));
+            if(a.path("riskActive").asBoolean(false)||inc.isPresent()&&!"RESOLVED".equals(str(inc.get(),"status")))throw new DomainException("Resuelve los riesgos críticos del lote antes de liberarlo.");
+        }
+        b.put("status","Disponible");b.put("releaseReason",justification.trim());b.put("releasedBy",actor.username());b.put("releasedAt",now());store.put("batches",b);
+        event("Lote liberado",id,justification.trim(),"Inventory & FEFO","SUCCESS","Supervisor","BATCH_RELEASED");
     }
     public void configureSimulation(String id,String mode,AuthenticatedUser actor){
         if(!actor.warehouseStaff())throw new DomainException("La simulación está disponible para el equipo de almacén.");
@@ -166,6 +228,7 @@ public class OperationalRiskService {
     @Transactional public void simulateAndEvaluate(){
         lock.acquire();
         for(JsonNode simulation:store.all("temperature-simulations"))simulateOne(str(simulation,"id"),str(simulation,"mode"));
+        for(JsonNode simulation:store.all("shipment-simulations"))simulateShipment(str(simulation,"id"),str(simulation,"mode"));
         evaluateLocked();
     }
     @Transactional public void weather(String shipmentId,double latitude,double longitude,AmbientWeather weather){

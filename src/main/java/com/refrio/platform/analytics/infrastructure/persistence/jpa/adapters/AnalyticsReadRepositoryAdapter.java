@@ -19,13 +19,14 @@ public class AnalyticsReadRepositoryAdapter implements AnalyticsReadRepository {
         var losses=documents.all("losses");
         var telemetry=documents.all("telemetry");
         long activeBatches=StreamSupport.stream(batches.spliterator(),false)
-           .filter(b->inventoryAudience.equals(b.path("audience").asText("Supervisor"))&&b.path("quantity").asInt()>0).count();
+           .filter(b->inventoryAudience.equals(b.path("audience").asText("Supervisor"))&&b.path("quantity").asInt()>0&&(supervisor||recipientId.equals(b.path("ownerId").asText()))).count();
         var accessibleShipments=StreamSupport.stream(shipments.spliterator(),false)
            .filter(s->supervisor||recipientId.equals(s.path("recipientId").asText())).toList();
         long delivered=accessibleShipments.stream().filter(s->"Delivered".equals(s.path("status").asText())).count();
-        long lossUnits=StreamSupport.stream(losses.spliterator(),false).filter(l->inventoryAudience.equals(l.path("audience").asText()))
+        long lossUnits=StreamSupport.stream(losses.spliterator(),false).filter(l->inventoryAudience.equals(l.path("audience").asText())&&(supervisor||documents.find("batches",l.path("batchId").asText()).filter(b->recipientId.equals(b.path("ownerId").asText())).isPresent()))
            .mapToLong(l->l.path("quantity").asLong()).sum();
-        long readings=StreamSupport.stream(telemetry.spliterator(),false).filter(t->inventoryAudience.equals(t.path("audience").asText())).count();
-        return new OperationalMetrics(products.size(),activeBatches,accessibleShipments.size(),delivered,lossUnits,readings);
+        long readings=StreamSupport.stream(telemetry.spliterator(),false).filter(t->inventoryAudience.equals(t.path("audience").asText())&&(supervisor||documents.find("bodeguero-inventory",t.path("productId").asText()).filter(b->recipientId.equals(b.path("ownerId").asText())).isPresent())).count();
+        long productCount=StreamSupport.stream(products.spliterator(),false).filter(p->supervisor||recipientId.equals(p.path("ownerId").asText())).count();
+        return new OperationalMetrics((int)productCount,activeBatches,accessibleShipments.size(),delivered,lossUnits,readings);
     }
 }

@@ -23,7 +23,7 @@ public class SecurityConfiguration {
   return http.csrf(c->c.disable()).cors(c->{}).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
    .authorizeHttpRequests(a->a
     .requestMatchers(HttpMethod.OPTIONS,"/**").permitAll()
-    .requestMatchers(HttpMethod.POST,"/api/session","/api/users","/api/leads","/api/v1/public-portal/leads").permitAll()
+    .requestMatchers(HttpMethod.POST,"/api/session","/api/users","/api/password-reset/request","/api/password-reset/confirm","/api/leads","/api/v1/public-portal/leads").permitAll()
     .requestMatchers("/actuator/health/**","/swagger-ui/**","/swagger-ui.html","/v3/api-docs/**").permitAll()
     .anyRequest().authenticated())
    .exceptionHandling(e->e.authenticationEntryPoint((request,response,error)->{response.setStatus(401);response.setContentType("application/json");String accept=request.getHeader("Accept-Language");boolean spanish=accept!=null&&accept.toLowerCase(java.util.Locale.ROOT).startsWith("es");response.getWriter().write(spanish?"{\"message\":\"Autenticación requerida\"}":"{\"message\":\"Authentication required\"}");}))
