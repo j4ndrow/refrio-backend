@@ -54,6 +54,8 @@ public class PasswordResetService {
                 .setParameter("email", email.trim().toLowerCase(java.util.Locale.ROOT))
                 .setMaxResults(1).getResultList();
         if (users.isEmpty()) return;
+        long recent=em.createQuery("select count(t) from PasswordResetTokenEntity t where t.userId = :id and t.createdAt > :since",Long.class).setParameter("id",users.get(0).id).setParameter("since",Instant.now().minusSeconds(60)).getSingleResult();
+        if(recent>0)return;
         byte[] bytes = new byte[32];random.nextBytes(bytes);
         String token=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         var entry=new PasswordResetTokenEntity();

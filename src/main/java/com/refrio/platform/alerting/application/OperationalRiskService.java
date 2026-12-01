@@ -141,7 +141,7 @@ public class OperationalRiskService {
             String id=str(s,"id");if(id.isBlank())continue;
             if(!activeShipment(s))risk("AMBIENT_HEAT",id,"Supervisor","Medium","Riesgo ambiental","","","",false);
             boolean delayed=activeShipment(s)&&("Delayed".equals(str(s,"status"))||overdue(str(s,"eta"),at));
-            boolean paused=activeShipment(s)&&"offline".equals(str(s,"simulationMode"));
+            boolean paused=activeShipment(s)&&s.path("readingInterrupted").asBoolean(false);
             risk("SHIPMENT_NO_SIGNAL",id,"Supervisor","Medium","Lecturas interrumpidas","No se reciben lecturas del despacho.","Restablecer el simulador y verificar la temperatura.",str(s,"route"),paused);
             risk("SHIPMENT_DELAYED",id,"Supervisor","Medium","Despacho retrasado",
                 "El despacho "+id+" superó su hora estimada o fue marcado como retrasado.",
@@ -157,7 +157,7 @@ public class OperationalRiskService {
             shipment.put("simulationMode","off");store.put("shipments",shipment);return;
         }
         store.put("shipment-simulations",store.object().put("id",id).put("mode",mode));
-        shipment.put("simulationMode",mode);store.put("shipments",shipment);
+        shipment.put("simulationMode",mode);shipment.put("readingInterrupted","offline".equals(mode));store.put("shipments",shipment);
         simulateShipment(id,mode);
     }
     public ObjectNode authorizedShipment(String id,AuthenticatedUser actor){
@@ -188,7 +188,7 @@ public class OperationalRiskService {
                 .put("value",value).put("at",now()).put("source","SIMULATED").put("inRange",r.contains(value)));
         }
         if(count==0)return;
-        s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());store.put("shipments",s);
+        s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());s.put("readingInterrupted",false);store.put("shipments",s);
         event("Lectura de despacho simulada",id,"Lecturas por lote registradas (simulación académica).","Storage & Telemetry","SUCCESS","Supervisor","SHIPMENT_READING");
         risk("SHIPMENT_TEMPERATURE",id,"Supervisor","Critical","Riesgo térmico del despacho",
             "Se detectó una lectura fuera del rango de referencia de la carga.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);

@@ -47,6 +47,11 @@ class OperationsIntegrationTest {
   String id=ops.execute("createShipment",store.array().add(draft),supervisor).path("result").asText();
   assertEquals(15,store.get("batches","TEST-B1").path("quantity").asInt());
   ops.execute("advanceShipment",store.array().add(id),supervisor);
+  ops.execute("setShipmentSimulation",store.array().add(id).add("risk"),supervisor);
+  assertTrue(java.util.stream.StreamSupport.stream(store.all("telemetry").spliterator(),false).anyMatch(t->id.equals(t.path("shipmentId").asText())&&"TEST-B1".equals(t.path("batchId").asText())&&!t.path("inRange").asBoolean()));
+  assertTrue(java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("alerts").spliterator(),false).anyMatch(a->id.equals(a.path("aggregateId").asText())&&a.path("readOnly").asBoolean()));
+  assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("telemetry").size());
+  ops.execute("setShipmentSimulation",store.array().add(id).add("normal"),supervisor);
   ops.execute("advanceShipment",store.array().add(id),supervisor);
   ArrayNode received=store.array();received.add(line.deepCopy().put("batchId","TEST-B1"));
   ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer);
