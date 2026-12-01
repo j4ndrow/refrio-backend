@@ -29,7 +29,7 @@ services:
       - key: MANAGEMENT_HEALTH_MAIL_ENABLED
         value: 'false'
       - key: CORS_ORIGINS
-        value: https://j4ndrow.github.io
+        value: 'https://j4ndrow.github.io,https://agroflet.vercel.app,https://agroflet-upc.vercel.app'
 
 databases:
   - name: refrio-db-personal
