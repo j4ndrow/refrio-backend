@@ -78,7 +78,7 @@ public class OperationsApplicationService {
     case "bodeguero-inventory","batches","losses","telemetry","events","alerts","incidents"->ownership!=null&&ownership.visible(key,x,user)&&(!Set.of("alerts","incidents").contains(key)||"Minorista".equals(audience)||"ALL".equals(audience));
     default->false;
    };if(allowed)result.add(x);
-   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DAMAGE").contains(x.path("ruleId").asText())){
+   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DAMAGE","SHIPMENT_EXPOSURE").contains(x.path("ruleId").asText())){
     var shipment=store.find("shipments",x.path("aggregateId").asText());
     if(shipment.isPresent()&&String.valueOf(user.id()).equals(shipment.get().path("recipientId").asText())){
      ObjectNode notice=store.copy(x);notice.put("audience","Minorista");notice.put("readOnly",true);
@@ -90,6 +90,7 @@ public class OperationsApplicationService {
  @Transactional public ObjectNode execute(String command,ArrayNode args,AuthenticatedUser user){
   mutex.acquire();
   JsonNode result=switch(command){
+   case "setThermalPolicy"->{risks.setThermalPolicy(text(arg(args,0)),number(arg(args,1)),number(arg(args,2)),integer(arg(args,3)),user);yield NullNode.getInstance();}
    case "markNotificationRead"->{markRead(text(arg(args,0)),user);yield NullNode.getInstance();}
    case "cancelShipment"->{cancelShipment(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
    case "reportShipmentDamage"->{reportDamage(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
@@ -232,6 +233,7 @@ public class OperationsApplicationService {
   ShipmentAggregate current=shipmentRepository.findById(id).orElseThrow(()->new DomainException("Despacho inexistente"));
   ShipmentAggregate advanced=current.advance();String next=advanced.status();
   shipmentRepository.save(advanced);
+  if("Preparing".equals(current.status())&&"In Transit".equals(next))risks.startShipment(id,actor);
   event("Despacho actualizado",id,"Operations",actor,"SUCCESS",next,"Supervisor");return NullNode.getInstance();
  }
  private JsonNode receiveShipment(String id,String decision,JsonNode received,String notes,AuthenticatedUser actor){
