@@ -114,7 +114,7 @@ public class OperationsApplicationService {
   Instant time;try{time=LocalDateTime.parse(eta).atZone(ZoneId.of("America/Lima")).toInstant();}catch(Exception e){throw new DomainException("Selecciona una fecha y hora de llegada válidas.");}
   if(!time.isAfter(Instant.now()))throw new DomainException("La nueva llegada debe ser posterior a la hora actual.");
   shipment.put("eta",eta);if("Delayed".equals(text(shipment.path("status"))))shipment.put("status","In Transit");
-  store.put("shipments",shipment);event("Llegada estimada actualizada",id,"Nueva llegada: "+eta+". "+reason,"Operations",actor,"SUCCESS","Supervisor");
+  store.put("shipments",shipment);event("Llegada estimada actualizada",id,"Operations",actor,"SUCCESS","Nueva llegada: "+eta+". "+reason,"Supervisor");
  }
  private void assignShipment(String id,String username,AuthenticatedUser actor){
   if(!actor.supervisor())throw new ForbiddenOperationException("Solo un Supervisor puede asignar despachos.");
@@ -122,7 +122,7 @@ public class OperationsApplicationService {
   if(!Set.of("Preparing","In Transit","Delayed","Awaiting Receipt").contains(text(shipment.path("status"))))throw new DomainException("El despacho ya terminó.");
   var user=accounts.byUsername(username.trim()).filter(u->"Operario".equals(u.role())).orElseThrow(()->new DomainException("Selecciona una cuenta de Operario válida."));
   shipment.put("trackingOperatorId",String.valueOf(user.id()));shipment.put("trackingOperatorName",user.username());store.put("shipments",shipment);
-  event("Operario asignado",id,user.username(),"Operations",actor,"SUCCESS","Supervisor");
+  event("Operario asignado",id,"Operations",actor,"SUCCESS",user.username(),"Supervisor");
  }
  private JsonNode saveProduct(JsonNode input,JsonNode existingId,AuthenticatedUser actor){
   ObjectNode product=store.copy(input);String id=existingId.isNull()?"":text(existingId);String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
