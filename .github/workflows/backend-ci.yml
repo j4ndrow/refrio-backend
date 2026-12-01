@@ -21,6 +21,12 @@ jobs:
         run: python3 scripts/verify_domain.py
       - name: Compile and execute JUnit + H2 integration tests
         run: ./mvnw -B clean verify
+      - name: Upload backend package
+        uses: actions/upload-artifact@v4
+        with:
+          name: refrio-backend-jar
+          path: target/refrio-backend-1.1.0.jar
+          if-no-files-found: error
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
@@ -67,6 +73,7 @@ jobs:
           SEED_DEMO: 'true'
           DEMO_RETAIL_PASSWORD: CI-Retail-Strong-Password-12345
           EXTERNAL_WEATHER_ENABLED: 'false'
+          MANAGEMENT_HEALTH_MAIL_ENABLED: 'false'
         run: |
           set -euo pipefail
           java -jar target/refrio-backend-1.1.0.jar > application.log 2>&1 &
