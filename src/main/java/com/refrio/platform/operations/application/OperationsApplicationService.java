@@ -33,6 +33,7 @@ public class OperationsApplicationService {
  private final AlertingApplicationService alerting;
  private final OperationalEventPublisher eventPublisher;
  @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.alerting.application.OperationalRiskService risks;
+ @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.iam.domain.model.repositories.UserAccountRepository accounts;
  public OperationsApplicationService(DocumentRepository store,UnitOfWorkLock mutex,
          ShipmentRepository shipmentRepository,RecipientIdentityPort recipientIdentities,
          StockBatchRepository batchRepository,InventoryProductRepository productRepository,
@@ -75,7 +76,7 @@ public class OperationsApplicationService {
     case "alerts","incidents"->"Minorista".equals(audience)||"ALL".equals(audience)||user.username().equals(x.path("actor").asText());
     default->false;
    };if(allowed)result.add(x);
-   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT").contains(x.path("ruleId").asText())){
+   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL").contains(x.path("ruleId").asText())){
     var shipment=store.find("shipments",x.path("aggregateId").asText());
     if(shipment.isPresent()&&String.valueOf(user.id()).equals(shipment.get().path("recipientId").asText())){
      ObjectNode notice=store.copy(x);notice.put("audience","Minorista");notice.put("readOnly",true);
@@ -93,6 +94,10 @@ public class OperationsApplicationService {
    case "advanceShipment"->advanceShipment(text(arg(args,0)),user);
    case "receiveShipment"->receiveShipment(text(arg(args,0)),text(arg(args,1)),arg(args,2),text(arg(args,3)),user);
    case "recordLoss"->recordLoss(text(arg(args,0)),integer(arg(args,1)),text(arg(args,2)),user);
+   case "setShipmentSimulation"->{risks.configureShipment(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
+   case "releaseBatch"->{risks.releaseBatch(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
+   case "updateShipmentEta"->{updateEta(text(arg(args,0)),text(arg(args,1)),text(arg(args,2)),user);yield NullNode.getInstance();}
+   case "assignShipment"->{assignShipment(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
    case "setTemperatureSimulation"->{risks.configureSimulation(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
    case "recordTemperature"->recordTemperature(text(arg(args,0)),number(arg(args,1)),user);
    case "updateIncident"->updateIncident(args,user);
@@ -100,6 +105,23 @@ public class OperationsApplicationService {
   };
   risks.evaluateLocked();
   ObjectNode response=store.object();response.set("result",result==null?NullNode.getInstance():result);response.set("data",snapshot(user));return response;
+ }
+ private void updateEta(String id,String eta,String reason,AuthenticatedUser actor){
+  ObjectNode shipment=risks.authorizedShipment(id,actor);
+  if(!Set.of("Preparing","In Transit","Delayed").contains(text(shipment.path("status"))))throw new DomainException("Este despacho ya no admite cambios de llegada.");
+  if(reason.isBlank())throw new DomainException("Indica el motivo del cambio.");
+  Instant time;try{time=LocalDateTime.parse(eta).atZone(ZoneId.of("America/Lima")).toInstant();}catch(Exception e){throw new DomainException("Selecciona una fecha y hora de llegada válidas.");}
+  if(!time.isAfter(Instant.now()))throw new DomainException("La nueva llegada debe ser posterior a la hora actual.");
+  shipment.put("eta",eta);if("Delayed".equals(text(shipment.path("status"))))shipment.put("status","In Transit");
+  store.put("shipments",shipment);event("Llegada estimada actualizada",id,"Nueva llegada: "+eta+". "+reason,"Operations",actor,"SUCCESS","Supervisor");
+ }
+ private void assignShipment(String id,String username,AuthenticatedUser actor){
+  if(!actor.supervisor())throw new ForbiddenOperationException("Solo un Supervisor puede asignar despachos.");
+  ObjectNode shipment=store.get("shipments",id);
+  if(!Set.of("Preparing","In Transit","Delayed","Awaiting Receipt").contains(text(shipment.path("status"))))throw new DomainException("El despacho ya terminó.");
+  var user=accounts.byUsername(username.trim()).filter(u->"Operario".equals(u.role())).orElseThrow(()->new DomainException("Selecciona una cuenta de Operario válida."));
+  shipment.put("trackingOperatorId",String.valueOf(user.id()));shipment.put("trackingOperatorName",user.username());store.put("shipments",shipment);
+  event("Operario asignado",id,user.username(),"Operations",actor,"SUCCESS","Supervisor");
  }
  private JsonNode saveProduct(JsonNode input,JsonNode existingId,AuthenticatedUser actor){
   ObjectNode product=store.copy(input);String id=existingId.isNull()?"":text(existingId);String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
