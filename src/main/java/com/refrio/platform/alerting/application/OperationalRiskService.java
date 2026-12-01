@@ -1,0 +1,181 @@
+package com.refrio.platform.alerting.application;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.refrio.platform.shared.application.compatibility.DocumentRepository;
+import com.refrio.platform.shared.domain.repositories.UnitOfWorkLock;
+import com.refrio.platform.shared.domain.DomainException;
+import com.refrio.platform.iam.domain.model.AuthenticatedUser;
+import com.refrio.platform.events.domain.model.aggregates.OperationalEventAggregate;
+import com.refrio.platform.events.domain.model.repositories.OperationalEventRepository;
+import com.refrio.platform.operations.domain.model.valueobjects.AmbientWeather;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import java.time.*;
+import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+
+/** Server-owned, persisted risk episodes. A normal reading does not authorize food release. */
+@Service
+public class OperationalRiskService {
+    private final DocumentRepository store;
+    private final UnitOfWorkLock lock;
+    private final OperationalEventRepository events;
+    private static final ZoneId LIMA=ZoneId.of("America/Lima");
+    public OperationalRiskService(DocumentRepository store,UnitOfWorkLock lock,OperationalEventRepository events){
+        this.store=store;this.lock=lock;this.events=events;
+    }
+    public record Range(double min,double max) {
+        public boolean contains(double value){return Double.isFinite(value)&&value>=min&&value<=max;}
+    }
+    public static Range range(String category){
+        String c=Normalizer.normalize(category==null?"":category,Normalizer.Form.NFD).replaceAll("\\p{M}","").toLowerCase(Locale.ROOT);
+        if(c.matches(".*(congel|frozen|helado).*"))return new Range(-25,-15);
+        if(c.matches(".*(lact|dairy|leche|queso).*"))return new Range(1,6);
+        if(c.matches(".*(carne|meat|pollo|chicken|seafood|pescado).*"))return new Range(0,4);
+        if(c.matches(".*(fruta|fruit|verdura|vegetable).*"))return new Range(2,8);
+        if(c.matches(".*(bebida|drink).*"))return new Range(2,10);
+        return new Range(0,8);
+    }
+    private static String str(JsonNode n,String key){return n.path(key).asText("");}
+    private static double number(String raw){try{return Double.parseDouble(raw.replace("°C","").replace("°","").replace(",",".").trim());}catch(Exception e){return Double.NaN;}}
+    private static String now(){return Instant.now().toString();}
+    private static boolean activeShipment(JsonNode s){return Set.of("Preparing","In Transit","Delayed","Awaiting Receipt").contains(str(s,"status"));}
+    private static boolean overdue(String eta,Instant at){
+        try{return Instant.parse(eta).isBefore(at);}catch(Exception ignored){}
+        try{return OffsetDateTime.parse(eta).toInstant().isBefore(at);}catch(Exception ignored){}
+        try{return LocalDateTime.parse(eta).atZone(LIMA).toInstant().isBefore(at);}catch(Exception ignored){}
+        return false;
+    }
+    private static String key(String rule,String audience,String subject){
+        return UUID.nameUUIDFromBytes((rule+"|"+audience+"|"+subject).getBytes(StandardCharsets.UTF_8)).toString();
+    }
+    private void event(String name,String subject,String detail,String context,String outcome,String audience,String rule){
+        events.append(new OperationalEventAggregate("EVT-"+UUID.randomUUID(),name,subject,detail,context,now(),"Refrio","SYSTEM",outcome,audience,rule));
+    }
+    private void risk(String rule,String subject,String scope,String severity,String type,String message,String recommendation,String location,boolean present){
+        String riskKey=key(rule,scope,subject);
+        ObjectNode existing=null;
+        for(JsonNode a:store.all("alerts"))if(riskKey.equals(str(a,"riskKey"))&&a.path("riskActive").asBoolean(false)){existing=store.copy(a);break;}
+        if(!present){
+            if(existing!=null){existing.put("riskActive",false);existing.put("normalizedAt",now());store.put("alerts",existing);}
+            return;
+        }
+        if(existing!=null){
+            if(!message.equals(str(existing,"message"))||!severity.equals(str(existing,"severity"))){existing.put("message",message);existing.put("severity",severity);store.put("alerts",existing);}return;
+        }
+        String id="ALT-SRV-"+UUID.randomUUID();
+        ObjectNode a=store.object().put("id",id).put("type",type).put("time",now()).put("location",location)
+            .put("severity",severity).put("aggregateId",subject).put("audience",scope).put("status","OPEN")
+            .put("message",message).put("recommendedAction",recommendation).put("generatedAt",now()).put("automatic",true)
+            .put("ruleId",rule).put("riskKey",riskKey).put("riskActive",true);
+        store.put("alerts",a);
+        // Critical and warning episodes are retained until reviewed, even if readings recover.
+        ObjectNode incident=store.object().put("id",id).put("status","IN_REVIEW").put("actor","Refrio")
+            .put("cause","").put("action","").put("decision","inspect").put("openedAt",now()).put("updatedAt",now())
+            .put("audience",scope).put("subjectId",subject);
+        store.put("incidents",incident);
+        event(type,subject,message+" "+recommendation,"Alerting","WARNING",scope,rule);
+    }
+    public void evaluateTemperature(String productId,String scope,double value){
+        String table="Supervisor".equals(scope)?"inventory":"bodeguero-inventory";
+        var product=store.get(table,productId);Range r=range(str(product,"category"));
+        boolean bad=!r.contains(value);
+        risk("TEMPERATURE_OUT_OF_RANGE",productId,scope,"Critical","Temperatura fuera de rango",
+            str(product,"name")+" registra "+value+" °C; rango de referencia: "+r.min()+" a "+r.max()+" °C.",
+            "Inspeccionar el equipo y evaluar los lotes antes de liberarlos.",str(product,"warehouse"),bad);
+        if(bad)hold(productId,scope);
+    }
+    public void hold(String subject,String scope){
+        for(JsonNode raw:store.all("batches")){
+            if(!scope.equals(raw.path("audience").asText("Supervisor"))||raw.path("quantity").asInt()<=0)continue;
+            if(!subject.equals(str(raw,"id"))&&!subject.equals(str(raw,"productId")))continue;
+            String status=str(raw,"status").toLowerCase(Locale.ROOT);
+            if(status.matches(".*(inmovilizado|bloqueado|descartado|vencido|hold).*"))continue;
+            ObjectNode b=store.copy(raw);b.put("status","Inmovilizado");store.put("batches",b);
+            event("Lote inmovilizado",str(b,"id"),"No se permite su despacho hasta una evaluación autorizada.","Inventory & FEFO","BLOCKED",scope,"BATCH_HELD");
+        }
+    }
+    public void verifyResolution(String alertId){
+        var a=store.find("alerts",alertId);
+        if(a.isEmpty())return;
+        if(a.get().path("riskActive").asBoolean(false)&&"TEMPERATURE_OUT_OF_RANGE".equals(str(a.get(),"ruleId")))
+            throw new DomainException("Registra una nueva temperatura dentro del rango antes de cerrar la incidencia.");
+    }
+    @Transactional public void evaluateAll(){
+        lock.acquire();evaluateLocked();
+    }
+    public void evaluateLocked(){
+        Instant at=Instant.now();LocalDate today=LocalDate.now(LIMA);
+        Map<String,JsonNode> latest=new HashMap<>();
+        for(JsonNode reading:store.all("telemetry")){
+            if(!reading.path("value").isNumber())continue;
+            String k=str(reading,"audience")+"|"+str(reading,"productId");
+            JsonNode before=latest.get(k);if(before==null||str(reading,"at").compareTo(str(before,"at"))>0)latest.put(k,reading);
+        }
+        for(String scope:List.of("Supervisor","Minorista")){
+            String table="Supervisor".equals(scope)?"inventory":"bodeguero-inventory";
+            for(JsonNode item:store.all(table)){
+                String id=str(item,"id");if(id.isBlank())continue;
+                JsonNode reading=latest.get(scope+"|"+id);
+                if(reading!=null)evaluateTemperature(id,scope,reading.path("value").asDouble());
+                double stock=number(str(item,"stock"));
+                risk("LOW_STOCK",id,scope,stock<=0?"Critical":"Medium","Stock insuficiente",
+                    str(item,"name")+": "+str(item,"stock")+" unidades disponibles.","Planificar reposición.",str(item,"warehouse"),Double.isFinite(stock)&&stock<=20);
+            }
+        }
+        for(JsonNode batch:store.all("batches")){
+            String id=str(batch,"id"),scope=batch.path("audience").asText("Supervisor");
+            if(id.isBlank()||!Set.of("Supervisor","Minorista").contains(scope))continue;
+            try{
+                long days=java.time.temporal.ChronoUnit.DAYS.between(today,LocalDate.parse(str(batch,"expirationDate")));
+                boolean present=batch.path("quantity").asInt()>0&&days<=7;
+                risk("EXPIRATION_WINDOW",id,scope,days<=3?"Critical":"Medium",days<0?"Lote vencido":"Lote próximo a vencer",
+                    "Fecha de vencimiento: "+str(batch,"expirationDate"),days<=0?"Inmovilizar y evaluar disposición final.":"Priorizar salida FEFO si el producto sigue apto.",
+                    str(batch,"location"),present);
+                if(present&&days<=0)hold(id,scope);
+            }catch(java.time.format.DateTimeParseException ignored){}
+        }
+        for(JsonNode s:store.all("shipments")){
+            String id=str(s,"id");if(id.isBlank())continue;
+            if(!activeShipment(s))risk("AMBIENT_HEAT",id,"Supervisor","Medium","Riesgo ambiental","","","",false);
+            boolean delayed=activeShipment(s)&&("Delayed".equals(str(s,"status"))||overdue(str(s,"eta"),at));
+            risk("SHIPMENT_DELAYED",id,"Supervisor","Medium","Despacho retrasado",
+                "El despacho "+id+" superó su hora estimada o fue marcado como retrasado.",
+                "Actualizar la llegada prevista y comprobar la cadena de frío.",str(s,"route"),delayed);
+        }
+    }
+    public void configureSimulation(String id,String mode,AuthenticatedUser actor){
+        if(!actor.warehouseStaff())throw new DomainException("La simulación está disponible para el equipo de almacén.");
+        if(!Set.of("normal","risk","off").contains(mode))throw new DomainException("Selecciona un escenario válido.");
+        store.get("inventory",id);
+        if("off".equals(mode)){store.delete("temperature-simulations",id);return;}
+        store.put("temperature-simulations",store.object().put("id",id).put("mode",mode).put("actor",actor.username()));
+        simulateOne(id,mode);
+    }
+    private void simulateOne(String id,String mode){
+        var item=store.find("inventory",id);if(item.isEmpty())return;
+        Range r=range(str(item.get(),"category"));double value="risk".equals(mode)?r.max()+3:(r.min()+r.max())/2;
+        ObjectNode product=item.get();product.put("temp",value+"°C");store.put("inventory",product);
+        ObjectNode reading=store.object().put("id",UUID.randomUUID().toString()).put("productId",id).put("audience","Supervisor")
+            .put("value",value).put("at",now()).put("source","SIMULATED");store.put("telemetry",reading);
+        event("Lectura simulada registrada",id,value+" °C (simulación académica)","Storage & Telemetry","SUCCESS","Supervisor","SIMULATED_TEMPERATURE");
+        evaluateTemperature(id,"Supervisor",value);
+    }
+    @Transactional public void simulateAndEvaluate(){
+        lock.acquire();
+        for(JsonNode simulation:store.all("temperature-simulations"))simulateOne(str(simulation,"id"),str(simulation,"mode"));
+        evaluateLocked();
+    }
+    @Transactional public void weather(String shipmentId,double latitude,double longitude,AmbientWeather weather){
+        lock.acquire();
+        var found=store.find("shipments",shipmentId);if(found.isEmpty())return;
+        JsonNode s=found.get(),loc=s.path("location");
+        if(!activeShipment(s)||loc.path("latitude").asDouble(Double.NaN)!=latitude||loc.path("longitude").asDouble(Double.NaN)!=longitude)return;
+        // Ambient heat is a preventive signal, never a cargo temperature reading.
+        risk("AMBIENT_HEAT",shipmentId,"Supervisor","Medium","Riesgo ambiental",
+            "Temperatura exterior: "+weather.temperatureCelsius()+" °C. No corresponde a la carga.",
+            "Revisar refrigeración y condiciones de traslado.",str(s,"route"),weather.temperatureCelsius()>=30);
+    }
+}

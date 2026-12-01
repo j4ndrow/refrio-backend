@@ -14,6 +14,8 @@ public class AlertingApplicationService {
     private final AlertRepository alerts;
     private final IncidentRepository incidents;
     private final UnitOfWorkLock mutex;
+    @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.alerting.application.OperationalRiskService risks;
+    @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.shared.application.compatibility.DocumentRepository documents;
     public AlertingApplicationService(AlertRepository alerts,IncidentRepository incidents,UnitOfWorkLock mutex){
         this.alerts=alerts;this.incidents=incidents;this.mutex=mutex;
     }
@@ -30,6 +32,21 @@ public class AlertingApplicationService {
         mutex.acquire();
         IncidentAggregate current=incidents.findById(id).orElseGet(()->IncidentAggregate.open(id,actor.username(),audience,subjectId));
         if(current.audience()!=null&&!current.audience().equals(audience))throw new DomainException("La audiencia no coincide");
-        return incidents.save(current.transition(stage,cause,action,decision,verification,actor.username()));
+        if(documents!=null){
+            var stored=documents.find("alerts",id);
+            if(stored.isPresent()){
+                var a=stored.get();
+                if(actor.operator()){
+                    var shipment=documents.find("shipments",a.path("aggregateId").asText());
+                    if(shipment.isPresent()){String responsible=shipment.get().path("trackingOperatorId").asText("");if(!responsible.isBlank()&&!responsible.equals(String.valueOf(actor.id())))throw new ForbiddenOperationException("El envío está asignado a otro operario");}
+                }
+                if(!audience.equals(a.path("audience").asText())&&!"ALL".equals(a.path("audience").asText()))throw new ForbiddenOperationException("No autorizado para esta alerta");
+                if(a.hasNonNull("aggregateId")&&!a.path("aggregateId").asText().isBlank()&&!java.util.Objects.equals(current.subjectId(),a.path("aggregateId").asText()))throw new DomainException("La incidencia no corresponde al elemento afectado.");
+            }
+        }
+        if(risks!=null&&"resolve".equals(stage))risks.verifyResolution(id);
+        IncidentAggregate saved=incidents.save(current.transition(stage,cause,action,decision,verification,actor.username()));
+        if(risks!=null&&"action".equals(stage)&&"hold".equals(saved.decision()))risks.hold(saved.subjectId(),saved.audience());
+        return saved;
     }
 }

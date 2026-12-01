@@ -34,12 +34,23 @@ public class CertificationService {
    end=Instant.parse(shipment.path("receipt").path("at").asText());
   }catch(Exception e){throw new DomainException("Shipment lacks a valid dispatch-to-receipt interval");}
   List<ShipmentTemperaturePolicy.Sample> samples=new ArrayList<>();
+  boolean simulatedEvidence=false;
   for(JsonNode reading:store.all("telemetry")) {
    if(!reading.path("value").isNumber())continue;
-   try {samples.add(new ShipmentTemperaturePolicy.Sample(
+   try {if("SIMULATED".equals(reading.path("source").asText())&&productIds.contains(reading.path("productId").asText())&&"Supervisor".equals(reading.path("audience").asText())&&!Instant.parse(reading.path("at").asText()).isBefore(start)&&!Instant.parse(reading.path("at").asText()).isAfter(end))simulatedEvidence=true;
+    samples.add(new ShipmentTemperaturePolicy.Sample(
     reading.path("productId").asText(),reading.path("audience").asText(),
     reading.path("value").asDouble(),Instant.parse(reading.path("at").asText())));}
    catch(Exception ignored) { /* Legacy malformed telemetry cannot be certified. */ }
+  }
+  for(JsonNode incident:store.all("incidents")){
+   if("RESOLVED".equals(incident.path("status").asText())||!"Supervisor".equals(incident.path("audience").asText()))continue;
+   String subject=incident.path("subjectId").asText();
+   boolean related=shipmentId.equals(subject)||productIds.contains(subject);
+   for(JsonNode allocation:shipment.path("allocations"))if(subject.equals(allocation.path("batchId").asText()))related=true;
+   if(!related)continue;
+   var alert=store.find("alerts",incident.path("id").asText());
+   if(alert.isPresent()&&"Critical".equals(alert.get().path("severity").asText()))throw new DomainException("Resuelve las incidencias críticas relacionadas antes de emitir el certificado.");
   }
   TemperatureEvidence evidence=ShipmentTemperaturePolicy.forShipment(productIds,start,end,samples);
   ObjectNode certificate=store.object();
@@ -57,7 +68,7 @@ public class CertificationService {
       certificate.path("startDate").asText(),certificate.path("endDate").asText(),
       certificate.path("warehouseName").asText(),certificate.path("qrCode").asText(),
       certificate.path("digitalSignature").asText(),certificate.path("signatureType").asText(),0);
-  certificates.save(aggregate);return store.get("certificates",id);
+  certificates.save(aggregate);ObjectNode persisted=store.get("certificates",id);persisted.put("evidenceMode",simulatedEvidence?"SIMULATED":"MANUAL_OR_LEGACY");store.put("certificates",persisted);return persisted;
  }
  @Transactional(readOnly=true) public ArrayNode all(AuthenticatedUser user){ArrayNode result=store.array();for(JsonNode x:store.all("certificates")){
   ObjectNode shipment=store.get("shipments",x.path("shipmentId").asText());if(user.supervisor()||String.valueOf(user.id()).equals(shipment.path("recipientId").asText()))result.add(x);

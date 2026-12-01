@@ -41,6 +41,8 @@ app:
     admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
     allow-supervisor-registration: ${ALLOW_PUBLIC_SUPERVISOR_SIGNUP:false}
     allow-operator-registration: ${ALLOW_PUBLIC_OPERATOR_SIGNUP:false}
+  monitoring:
+    scheduled: ${REFRIO_MONITORING_SCHEDULED:false}
   seed:
     enabled: ${SEED_DEMO:false}
     file: ${SEED_FILE:}
