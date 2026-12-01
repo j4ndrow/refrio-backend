@@ -46,7 +46,13 @@ class OperationsIntegrationTest {
   ArrayNode scanned=store.array().add("TEST-B1");draft.set("scanned",scanned);
   String id=ops.execute("createShipment",store.array().add(draft),supervisor).path("result").asText();
   assertEquals(15,store.get("batches","TEST-B1").path("quantity").asInt());
+  ops.execute("setThermalPolicy",store.array().add("TEST-P1").add(2).add(5).add(3),supervisor);
   ops.execute("advanceShipment",store.array().add(id),supervisor);
+  assertEquals("normal",store.get("shipments",id).path("simulationMode").asText());
+  assertEquals(5.0,store.get("shipments",id).path("thermalPolicies").path("TEST-B1").path("max").asDouble());
+  assertTrue(java.util.stream.StreamSupport.stream(store.all("telemetry").spliterator(),false).anyMatch(t->id.equals(t.path("shipmentId").asText())&&t.path("inRange").asBoolean()&&t.path("value").asDouble()==3.5));
+  ops.execute("setThermalPolicy",store.array().add("TEST-P1").add(0).add(8).add(5),supervisor);
+  assertEquals(5.0,store.get("shipments",id).path("thermalPolicies").path("TEST-B1").path("max").asDouble());
   ops.execute("setShipmentSimulation",store.array().add(id).add("risk"),supervisor);
   assertTrue(java.util.stream.StreamSupport.stream(store.all("telemetry").spliterator(),false).anyMatch(t->id.equals(t.path("shipmentId").asText())&&"TEST-B1".equals(t.path("batchId").asText())&&!t.path("inRange").asBoolean()));
   assertTrue(java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("alerts").spliterator(),false).anyMatch(a->id.equals(a.path("aggregateId").asText())&&a.path("readOnly").asBoolean()));
