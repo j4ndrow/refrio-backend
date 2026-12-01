@@ -34,6 +34,7 @@ public class ShipmentTrackingService {
         }
         mutex.acquire();
         ObjectNode shipment = documents.get("shipments", shipmentId);
+        if(java.util.Set.of("Delivered","Rejected","Cancelled").contains(shipment.path("status").asText()))throw new DomainException("El despacho ya terminó.");
         String responsible = shipment.path("trackingOperatorId").asText("");
         if (actor.operator() && !responsible.isBlank()
                 && !responsible.equals(String.valueOf(actor.id()))) {

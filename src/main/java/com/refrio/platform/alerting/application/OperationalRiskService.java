@@ -150,7 +150,7 @@ public class OperationalRiskService {
     }
     public void configureShipment(String id,String mode,AuthenticatedUser actor){
         ObjectNode shipment=authorizedShipment(id,actor);
-        if(!Set.of("normal","risk","offline","off").contains(mode))throw new DomainException("Selecciona un escenario válido.");
+        if(!Set.of("normal","risk","offline","off","warming","cooling").contains(mode))throw new DomainException("Selecciona un escenario válido.");
         if(!"In Transit".equals(str(shipment,"status"))&&!"Delayed".equals(str(shipment,"status"))&&!"Awaiting Receipt".equals(str(shipment,"status")))throw new DomainException("La simulación de transporte se habilita al iniciar el despacho.");
         if("off".equals(mode)){
             if(store.find("shipment-simulations",id).isPresent())store.delete("shipment-simulations",id);
@@ -176,22 +176,41 @@ public class OperationalRiskService {
         ObjectNode s=found.get();
         if("offline".equals(mode))return;
         boolean bad=false;double sum=0;int count=0;
+        long maxExposure=0;
+        var shipmentReadings=store.all("telemetry");
         for(JsonNode a:s.path("allocations")){
             String productId=str(a,"productId"),batchId=str(a,"batchId");
             var product=store.find("inventory",productId);
             if(product.isEmpty())continue;
             Range r=range(str(product.get(),"category"));
-            double value="risk".equals(mode)?r.max()+3:(r.min()+r.max())/2;
+            double midpoint=(r.min()+r.max())/2;
+            JsonNode previous=null;
+            for(JsonNode t:shipmentReadings)if(id.equals(str(t,"shipmentId"))&&batchId.equals(str(t,"batchId"))&&(previous==null||str(t,"at").compareTo(str(previous,"at"))>0))previous=t;
+            double last=previous==null?midpoint:previous.path("value").asDouble(midpoint);
+            double value=switch(mode){case "risk"->r.max()+3;case "warming"->Math.min(r.max()+10,last+1);case "cooling"->Math.max(midpoint,last-1);default->midpoint;};
+            long exposure=previous==null?0:previous.path("exposureSeconds").asLong(0);
+            if(previous!=null&&!previous.path("inRange").asBoolean(true))try{long gap=Duration.between(Instant.parse(str(previous,"at")),Instant.now()).getSeconds();if(gap>=0&&gap<=120)exposure+=gap;}catch(Exception ignored){}
+            maxExposure=Math.max(maxExposure,exposure);
             bad|=!r.contains(value);sum+=value;count++;
             store.put("telemetry",store.object().put("id",UUID.randomUUID().toString()).put("shipmentId",id)
                 .put("batchId",batchId).put("productId",productId).put("audience","Supervisor")
-                .put("value",value).put("at",now()).put("source","SIMULATED").put("inRange",r.contains(value)));
+                .put("value",value).put("at",now()).put("source","SIMULATED").put("inRange",r.contains(value)).put("exposureSeconds",exposure).put("rangeMin",r.min()).put("rangeMax",r.max()));
         }
         if(count==0)return;
-        s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());s.put("readingInterrupted",false);store.put("shipments",s);
+        s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());s.put("readingInterrupted",false);s.put("exposureSeconds",maxExposure);store.put("shipments",s);
         event("Lectura de despacho simulada",id,"Lecturas por lote registradas (simulación académica).","Storage & Telemetry","SUCCESS","Supervisor","SHIPMENT_READING");
         risk("SHIPMENT_TEMPERATURE",id,"Supervisor","Critical","Riesgo térmico del despacho",
-            "Se detectó una lectura fuera del rango de referencia de la carga.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
+            "Se detectó una lectura fuera del rango de referencia de la carga. Exposición estimada acumulada: "+(maxExposure/60)+" min.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
+    }
+    public void reportDamage(String id,String reason,AuthenticatedUser actor){
+        ObjectNode shipment=store.get("shipments",id);
+        for(JsonNode a:store.all("alerts"))if(id.equals(str(a,"aggregateId"))&&"SHIPMENT_DAMAGE".equals(str(a,"ruleId"))&&a.path("riskActive").asBoolean(false)){
+            var incident=store.find("incidents",str(a,"id"));
+            if(incident.isPresent()&&"RESOLVED".equals(str(incident.get(),"status"))){ObjectNode closed=store.copy(a);closed.put("riskActive",false);store.put("alerts",closed);}
+        }
+        risk("SHIPMENT_DAMAGE",id,"Supervisor","Critical","Daño reportado por destinatario",
+            reason,"Inspeccionar la recepción y acordar una disposición documentada.",str(shipment,"route"),true);
+        event("Daño reportado",id,"Reporte de "+actor.username()+": "+reason,"Operations","WARNING","Supervisor","SHIPMENT_DAMAGE");
     }
     public void releaseBatch(String id,String justification,AuthenticatedUser actor){
         if(!actor.supervisor())throw new com.refrio.platform.shared.domain.ForbiddenOperationException("Solo un Supervisor puede liberar lotes.");

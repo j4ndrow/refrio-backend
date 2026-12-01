@@ -56,10 +56,27 @@ class OperationsIntegrationTest {
   ArrayNode received=store.array();received.add(line.deepCopy().put("batchId","TEST-B1"));
   ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer);
   assertEquals("Delivered",store.get("shipments",id).path("status").asText());
+  ops.execute("reportShipmentDamage",store.array().add(id).add("Envase dañado"),retailer);
+  String damageAlert=java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("alerts").spliterator(),false).filter(a->id.equals(a.path("aggregateId").asText())&&"SHIPMENT_DAMAGE".equals(a.path("ruleId").asText())).findFirst().orElseThrow().path("id").asText();
+  ops.execute("markNotificationRead",store.array().add(damageAlert),retailer);
+  assertTrue(java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("notification-reads").spliterator(),false).anyMatch(n->damageAlert.equals(n.path("alertId").asText())));
+  assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("notification-reads").size());
   assertEquals(1,ops.snapshot(retailer).path("bodeguero-inventory").size());
   assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("bodeguero-inventory").size());
   assertEquals("5",store.get("bodeguero-inventory","RET-"+retailer.id()+"-TEST-P1").path("stock").asText());
   assertThrows(RuntimeException.class,()->ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer));
+ }
+ @Test void cancellationRestoresStockOnlyOnce(){
+  ObjectNode draft=store.object().put("clientId","TEST-C1").put("origin","Lima").put("destination","Surco").put("driver","Juan").put("vehicle","ABC-123").put("eta","2099-12-30");
+  draft.set("lines",store.array().add(store.object().put("productId","TEST-P1").put("quantity",5)));
+  draft.set("scanned",store.array().add("TEST-B1"));
+  String id=ops.execute("createShipment",store.array().add(draft),supervisor).path("result").asText();
+  ops.execute("cancelShipment",store.array().add(id).add("Pedido cancelado"),supervisor);
+  assertEquals("Cancelled",store.get("shipments",id).path("status").asText());
+  assertEquals(20,store.get("batches","TEST-B1").path("quantity").asInt());
+  assertEquals("20",store.get("inventory","TEST-P1").path("stock").asText());
+  assertThrows(RuntimeException.class,()->ops.execute("cancelShipment",store.array().add(id).add("Repetido"),supervisor));
+  assertEquals(20,store.get("batches","TEST-B1").path("quantity").asInt());
  }
  @Test void invalidScanDoesNotConsumeStock(){
   ObjectNode draft=store.object();draft.put("clientId","TEST-C1");draft.set("lines",store.array().add(store.object().put("productId","TEST-P1").put("quantity",5)));

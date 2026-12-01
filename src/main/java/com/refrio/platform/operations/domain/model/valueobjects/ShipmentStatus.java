@@ -4,7 +4,7 @@ import com.refrio.platform.shared.domain.DomainException;
 /** Status names intentionally follow the existing Angular wire contract. */
 public enum ShipmentStatus {
     PREPARING("Preparing"), IN_TRANSIT("In Transit"), DELAYED("Delayed"),
-    AWAITING_RECEIPT("Awaiting Receipt"), DELIVERED("Delivered"), REJECTED("Rejected");
+    AWAITING_RECEIPT("Awaiting Receipt"), DELIVERED("Delivered"), REJECTED("Rejected"), CANCELLED("Cancelled");
     private final String wire;
     ShipmentStatus(String wire){this.wire=wire;}
     public String wire(){return wire;}
