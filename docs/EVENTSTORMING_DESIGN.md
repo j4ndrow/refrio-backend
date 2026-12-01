@@ -42,3 +42,7 @@ Conexiones entre contextos: las políticas `FefoPolicy`, `ShipmentPolicy`, `Ship
 - Los nuevos inventarios y lotes de Minoristas llevan `ownerId`; recepción crea IDs por destinatario y por despacho. Los registros históricos sin propietario no se asignan automáticamente ni se muestran a otros Minoristas: requieren revisión y migración administrativa. El almacén de distribución sigue siendo compartido para la demostración, no un sistema multiempresa.
 - El informe de trazabilidad exige evidencia del despacho y de cada lote; identifica desviaciones y origen simulado. No acredita inocuidad ni equivale a un certificado oficial.
 - Para recuperación por correo en Render configurar `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_AUTH`, `SMTP_STARTTLS` y `FRONTEND_PUBLIC_URL` (sin fragmento). No se simula el envío ni se expone el token al usuario. Si el proveedor no está disponible, se informa de ello. El servicio requiere credenciales y conectividad SMTP reales.
+
+### Complementos finales
+
+Cancelación solo antes de salida, con reposición transaccional de las reservas y auditoría; reporte de daño por destinatario; notificaciones leídas por cuenta; escenarios progresivos de calentamiento y enfriamiento. La exposición térmica es una estimación basada en intervalos observados de hasta 120 segundos, no mide periodos sin señal ni acredita inocuidad. Los datos simulados no equivalen a mediciones físicas.

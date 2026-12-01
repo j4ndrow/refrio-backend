@@ -45,7 +45,8 @@ public class OperationsApplicationService {
   this.alerting=alerting;this.eventPublisher=eventPublisher;
  }
  @Transactional(readOnly=true) public ObjectNode snapshot(AuthenticatedUser user){
-  ObjectNode data=store.object();for(String key:RESOURCES){ArrayNode list=store.all(key);if(!user.supervisor())list=visible(key,list,user);data.set(key,list);}return data;
+  ObjectNode data=store.object();for(String key:RESOURCES){ArrayNode list=store.all(key);if(!user.supervisor())list=visible(key,list,user);data.set(key,list);}
+  ArrayNode reads=store.array();for(JsonNode item:store.all("notification-reads"))if(String.valueOf(user.id()).equals(item.path("userId").asText()))reads.add(item);data.set("notification-reads",reads);return data;
  }
  public ArrayNode visible(String key,ArrayNode data,AuthenticatedUser user){
   if("temperature-simulations".equals(key)&&!user.warehouseStaff())return store.array();
@@ -77,7 +78,7 @@ public class OperationsApplicationService {
     case "bodeguero-inventory","batches","losses","telemetry","events","alerts","incidents"->ownership!=null&&ownership.visible(key,x,user)&&(!Set.of("alerts","incidents").contains(key)||"Minorista".equals(audience)||"ALL".equals(audience));
     default->false;
    };if(allowed)result.add(x);
-   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL").contains(x.path("ruleId").asText())){
+   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DAMAGE").contains(x.path("ruleId").asText())){
     var shipment=store.find("shipments",x.path("aggregateId").asText());
     if(shipment.isPresent()&&String.valueOf(user.id()).equals(shipment.get().path("recipientId").asText())){
      ObjectNode notice=store.copy(x);notice.put("audience","Minorista");notice.put("readOnly",true);
@@ -89,6 +90,9 @@ public class OperationsApplicationService {
  @Transactional public ObjectNode execute(String command,ArrayNode args,AuthenticatedUser user){
   mutex.acquire();
   JsonNode result=switch(command){
+   case "markNotificationRead"->{markRead(text(arg(args,0)),user);yield NullNode.getInstance();}
+   case "cancelShipment"->{cancelShipment(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
+   case "reportShipmentDamage"->{reportDamage(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
    case "saveProduct"->saveProduct(arg(args,0),arg(args,1),user);
    case "registerBatch"->registerBatch(arg(args,0),user);
    case "createShipment"->createShipment(arg(args,0),user);
@@ -106,6 +110,34 @@ public class OperationsApplicationService {
   };
   risks.evaluateLocked();
   ObjectNode response=store.object();response.set("result",result==null?NullNode.getInstance():result);response.set("data",snapshot(user));return response;
+ }
+ private void markRead(String id,AuthenticatedUser actor){
+  boolean visible=false;for(JsonNode a:visible("alerts",store.all("alerts"),actor))if(id.equals(a.path("id").asText())){visible=true;break;}
+  if(!visible)throw new ForbiddenOperationException("La notificación no pertenece a tu cuenta.");
+  store.put("notification-reads",store.object().put("id",actor.id()+"-"+id).put("userId",String.valueOf(actor.id())).put("alertId",id).put("readAt",now()));
+ }
+ private void cancelShipment(String id,String reason,AuthenticatedUser actor){
+  if(!actor.supervisor())throw new ForbiddenOperationException("Solo un Supervisor puede cancelar un despacho.");
+  if(reason.isBlank()||reason.length()>1000)throw new DomainException("Indica el motivo de cancelación (máximo 1000 caracteres).");
+  ObjectNode shipment=store.get("shipments",id);
+  if(!"Preparing".equals(text(shipment.path("status"))))throw new DomainException("Solo puedes cancelar un despacho que aún no ha salido.");
+  for(Allocation a:toAllocations(shipment.path("allocations"))){
+   ObjectNode batch=store.get("batches",a.batchId());
+   if(!a.productId().equals(text(batch.path("productId")))||!"Supervisor".equals(text(batch.path("audience"))))throw new DomainException("El lote reservado no coincide con el despacho.");
+   batch.put("quantity",Math.addExact(integer(batch.path("quantity")),a.quantity()));store.put("batches",batch);
+   var product=productRepository.findById(a.productId(),"Supervisor").orElseThrow(()->new DomainException("Producto inexistente"));
+   productRepository.save(product.withStockAdjustment(a.quantity()),"Supervisor");
+  }
+  shipment.put("status","Cancelled");shipment.put("cancellationReason",reason.trim());shipment.put("cancelledAt",now());
+  ArrayNode timeline=shipment.path("timeline") instanceof ArrayNode a?a:store.array();timeline.add(timelineEntry("Cancelled"));shipment.set("timeline",timeline);store.put("shipments",shipment);
+  event("Despacho cancelado",id,"Operations",actor,"SUCCESS",reason.trim(),"Supervisor");
+ }
+ private void reportDamage(String id,String reason,AuthenticatedUser actor){
+  if(!"Minorista".equals(actor.role())||!ownership.shipment(id,actor))throw new ForbiddenOperationException("Solo el destinatario puede informar daños en su despacho.");
+  ObjectNode shipment=store.get("shipments",id);
+  if(!Set.of("Awaiting Receipt","Delivered").contains(text(shipment.path("status"))))throw new DomainException("Puedes informar daños al recibir el despacho.");
+  if(reason.isBlank()||reason.length()>1000)throw new DomainException("Describe el daño (máximo 1000 caracteres).");
+  risks.reportDamage(id,reason.trim(),actor);
  }
  private void updateEta(String id,String eta,String reason,AuthenticatedUser actor){
   ObjectNode shipment=risks.authorizedShipment(id,actor);

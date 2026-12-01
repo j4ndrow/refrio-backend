@@ -61,6 +61,18 @@ class OperationsIntegrationTest {
   assertEquals("5",store.get("bodeguero-inventory","RET-"+retailer.id()+"-TEST-P1").path("stock").asText());
   assertThrows(RuntimeException.class,()->ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer));
  }
+ @Test void cancellationRestoresStockOnlyOnce(){
+  ObjectNode draft=store.object().put("clientId","TEST-C1").put("origin","Lima").put("destination","Surco").put("driver","Juan").put("vehicle","ABC-123").put("eta","2099-12-30");
+  draft.set("lines",store.array().add(store.object().put("productId","TEST-P1").put("quantity",5)));
+  draft.set("scanned",store.array().add("TEST-B1"));
+  String id=ops.execute("createShipment",store.array().add(draft),supervisor).path("result").asText();
+  ops.execute("cancelShipment",store.array().add(id).add("Pedido cancelado"),supervisor);
+  assertEquals("Cancelled",store.get("shipments",id).path("status").asText());
+  assertEquals(20,store.get("batches","TEST-B1").path("quantity").asInt());
+  assertEquals("20",store.get("inventory","TEST-P1").path("stock").asText());
+  assertThrows(RuntimeException.class,()->ops.execute("cancelShipment",store.array().add(id).add("Repetido"),supervisor));
+  assertEquals(20,store.get("batches","TEST-B1").path("quantity").asInt());
+ }
  @Test void invalidScanDoesNotConsumeStock(){
   ObjectNode draft=store.object();draft.put("clientId","TEST-C1");draft.set("lines",store.array().add(store.object().put("productId","TEST-P1").put("quantity",5)));
   draft.set("scanned",store.array().add("WRONG"));
