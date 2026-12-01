@@ -32,6 +32,7 @@ public class OperationsApplicationService {
  private final InventoryProductRepository productRepository;
  private final AlertingApplicationService alerting;
  private final OperationalEventPublisher eventPublisher;
+ @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.alerting.application.OperationalRiskService risks;
  public OperationsApplicationService(DocumentRepository store,UnitOfWorkLock mutex,
          ShipmentRepository shipmentRepository,RecipientIdentityPort recipientIdentities,
          StockBatchRepository batchRepository,InventoryProductRepository productRepository,
@@ -76,10 +77,12 @@ public class OperationsApplicationService {
    case "advanceShipment"->advanceShipment(text(arg(args,0)),user);
    case "receiveShipment"->receiveShipment(text(arg(args,0)),text(arg(args,1)),arg(args,2),text(arg(args,3)),user);
    case "recordLoss"->recordLoss(text(arg(args,0)),integer(arg(args,1)),text(arg(args,2)),user);
+   case "setTemperatureSimulation"->{risks.configureSimulation(text(arg(args,0)),text(arg(args,1)),user);yield NullNode.getInstance();}
    case "recordTemperature"->recordTemperature(text(arg(args,0)),number(arg(args,1)),user);
    case "updateIncident"->updateIncident(args,user);
    default->throw new DomainException("Operación desconocida: "+command);
   };
+  risks.evaluateLocked();
   ObjectNode response=store.object();response.set("result",result==null?NullNode.getInstance():result);response.set("data",snapshot(user));return response;
  }
  private JsonNode saveProduct(JsonNode input,JsonNode existingId,AuthenticatedUser actor){
@@ -188,7 +191,8 @@ public class OperationsApplicationService {
   if(!Double.isFinite(value)||value < -100||value > 100)throw new DomainException("Lectura de temperatura inválida");String table=actor.warehouseStaff()?"inventory":"bodeguero-inventory";
   InventoryProduct currentProduct=productRepository.findById(productId,actor.role()).orElseThrow(()->new DomainException("Producto inexistente"));
   productRepository.save(currentProduct.withTemperature(value),actor.role());
-  ObjectNode reading=store.object();reading.put("id",UUID.randomUUID().toString());reading.put("productId",productId);reading.put("audience",actor.inventoryAudience());reading.put("value",value);reading.put("at",now());store.put("telemetry",reading);
+  ObjectNode reading=store.object();reading.put("id",UUID.randomUUID().toString());reading.put("productId",productId);reading.put("audience",actor.inventoryAudience());reading.put("value",value);reading.put("at",now());reading.put("source","MANUAL");store.put("telemetry",reading);
+  risks.evaluateTemperature(productId,actor.inventoryAudience(),value);
   event("Lectura manual registrada",productId,"Storage & Telemetry",actor,"SUCCESS",value+" °C",actor.role());return NullNode.getInstance();
  }
  private JsonNode updateIncident(ArrayNode args,AuthenticatedUser actor){

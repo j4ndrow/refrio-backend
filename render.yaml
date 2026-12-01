@@ -23,6 +23,8 @@ services:
       # Academic demonstration: permit public operator sign-up.
       - key: ALLOW_PUBLIC_OPERATOR_SIGNUP
         value: 'true'
+      - key: REFRIO_MONITORING_SCHEDULED
+        value: 'true'
       - key: CORS_ORIGINS
         value: https://j4ndrow.github.io
 

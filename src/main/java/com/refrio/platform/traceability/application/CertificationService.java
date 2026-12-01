@@ -41,6 +41,15 @@ public class CertificationService {
     reading.path("value").asDouble(),Instant.parse(reading.path("at").asText())));}
    catch(Exception ignored) { /* Legacy malformed telemetry cannot be certified. */ }
   }
+  for(JsonNode incident:store.all("incidents")){
+   if("RESOLVED".equals(incident.path("status").asText())||!"Supervisor".equals(incident.path("audience").asText()))continue;
+   String subject=incident.path("subjectId").asText();
+   boolean related=shipmentId.equals(subject)||productIds.contains(subject);
+   for(JsonNode allocation:shipment.path("allocations"))if(subject.equals(allocation.path("batchId").asText()))related=true;
+   if(!related)continue;
+   var alert=store.find("alerts",incident.path("id").asText());
+   if(alert.isPresent()&&"Critical".equals(alert.get().path("severity").asText()))throw new DomainException("Resuelve las incidencias críticas relacionadas antes de emitir el certificado.");
+  }
   TemperatureEvidence evidence=ShipmentTemperaturePolicy.forShipment(productIds,start,end,samples);
   ObjectNode certificate=store.object();
   String id=UUID.randomUUID().toString();certificate.put("id",id);certificate.put("shipmentId",shipmentId);
