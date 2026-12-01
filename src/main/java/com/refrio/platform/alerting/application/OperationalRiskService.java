@@ -177,6 +177,7 @@ public class OperationalRiskService {
         if("offline".equals(mode))return;
         boolean bad=false;double sum=0;int count=0;
         long maxExposure=0;
+        var shipmentReadings=store.all("telemetry");
         for(JsonNode a:s.path("allocations")){
             String productId=str(a,"productId"),batchId=str(a,"batchId");
             var product=store.find("inventory",productId);
@@ -184,7 +185,7 @@ public class OperationalRiskService {
             Range r=range(str(product.get(),"category"));
             double midpoint=(r.min()+r.max())/2;
             JsonNode previous=null;
-            for(JsonNode t:store.all("telemetry"))if(id.equals(str(t,"shipmentId"))&&batchId.equals(str(t,"batchId"))&&(previous==null||str(t,"at").compareTo(str(previous,"at"))>0))previous=t;
+            for(JsonNode t:shipmentReadings)if(id.equals(str(t,"shipmentId"))&&batchId.equals(str(t,"batchId"))&&(previous==null||str(t,"at").compareTo(str(previous,"at"))>0))previous=t;
             double last=previous==null?midpoint:previous.path("value").asDouble(midpoint);
             double value=switch(mode){case "risk"->r.max()+3;case "warming"->Math.min(r.max()+10,last+1);case "cooling"->Math.max(midpoint,last-1);default->midpoint;};
             long exposure=previous==null?0:previous.path("exposureSeconds").asLong(0);
@@ -199,10 +200,14 @@ public class OperationalRiskService {
         s.put("temperature",Math.round(sum/count*10)/10.0+"°C");s.put("lastTemperatureAt",now());s.put("readingInterrupted",false);s.put("exposureSeconds",maxExposure);store.put("shipments",s);
         event("Lectura de despacho simulada",id,"Lecturas por lote registradas (simulación académica).","Storage & Telemetry","SUCCESS","Supervisor","SHIPMENT_READING");
         risk("SHIPMENT_TEMPERATURE",id,"Supervisor","Critical","Riesgo térmico del despacho",
-            "Se detectó una lectura fuera del rango de referencia de la carga.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
+            "Se detectó una lectura fuera del rango de referencia de la carga. Exposición estimada acumulada: "+(maxExposure/60)+" min.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
     }
     public void reportDamage(String id,String reason,AuthenticatedUser actor){
         ObjectNode shipment=store.get("shipments",id);
+        for(JsonNode a:store.all("alerts"))if(id.equals(str(a,"aggregateId"))&&"SHIPMENT_DAMAGE".equals(str(a,"ruleId"))&&a.path("riskActive").asBoolean(false)){
+            var incident=store.find("incidents",str(a,"id"));
+            if(incident.isPresent()&&"RESOLVED".equals(str(incident.get(),"status"))){ObjectNode closed=store.copy(a);closed.put("riskActive",false);store.put("alerts",closed);}
+        }
         risk("SHIPMENT_DAMAGE",id,"Supervisor","Critical","Daño reportado por destinatario",
             reason,"Inspeccionar la recepción y acordar una disposición documentada.",str(shipment,"route"),true);
         event("Daño reportado",id,"Reporte de "+actor.username()+": "+reason,"Operations","WARNING","Supervisor","SHIPMENT_DAMAGE");

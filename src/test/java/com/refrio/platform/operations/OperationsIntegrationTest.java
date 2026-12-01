@@ -56,6 +56,11 @@ class OperationsIntegrationTest {
   ArrayNode received=store.array();received.add(line.deepCopy().put("batchId","TEST-B1"));
   ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer);
   assertEquals("Delivered",store.get("shipments",id).path("status").asText());
+  ops.execute("reportShipmentDamage",store.array().add(id).add("Envase dañado"),retailer);
+  String damageAlert=java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("alerts").spliterator(),false).filter(a->id.equals(a.path("aggregateId").asText())&&"SHIPMENT_DAMAGE".equals(a.path("ruleId").asText())).findFirst().orElseThrow().path("id").asText();
+  ops.execute("markNotificationRead",store.array().add(damageAlert),retailer);
+  assertTrue(java.util.stream.StreamSupport.stream(ops.snapshot(retailer).path("notification-reads").spliterator(),false).anyMatch(n->damageAlert.equals(n.path("alertId").asText())));
+  assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("notification-reads").size());
   assertEquals(1,ops.snapshot(retailer).path("bodeguero-inventory").size());
   assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("bodeguero-inventory").size());
   assertEquals("5",store.get("bodeguero-inventory","RET-"+retailer.id()+"-TEST-P1").path("stock").asText());

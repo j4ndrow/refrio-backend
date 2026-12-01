@@ -162,7 +162,7 @@ public class OperationsApplicationService {
   String name=text(product.path("name"));if(name.isBlank())throw new DomainException("El nombre del producto es obligatorio");
   if(!existingId.isNull()&&!actor.warehouseStaff())ownership.requireProduct(id,actor);
   if(!existingId.isNull()&&!store.find(table,id).isPresent())throw new DomainException("Producto inexistente");
-  product.put("id",id);if(!product.has("stock"))product.put("stock",existingId.isNull()?"0":store.get(table,id).path("stock").asText("0"));
+  product.put("id",id);product.put("stock",existingId.isNull()?"0":store.get(table,id).path("stock").asText("0"));
   if(!product.has("temp"))product.put("temp","4°C");if(!product.has("exp"))product.put("exp","");
   if(!product.has("warehouse"))product.put("warehouse",actor.warehouseStaff()?"Almacén principal":"Bodega principal");
   InventoryProduct domainProduct=new InventoryProduct(id,name,text(product.path("category")),
