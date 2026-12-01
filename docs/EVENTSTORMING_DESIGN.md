@@ -46,3 +46,7 @@ Conexiones entre contextos: las políticas `FefoPolicy`, `ShipmentPolicy`, `Ship
 ### Complementos finales
 
 Cancelación solo antes de salida, con reposición transaccional de las reservas y auditoría; reporte de daño por destinatario; notificaciones leídas por cuenta; escenarios progresivos de calentamiento y enfriamiento. La exposición térmica es una estimación basada en intervalos observados de hasta 120 segundos, no mide periodos sin señal ni acredita inocuidad. Los datos simulados no equivalen a mediciones físicas.
+
+### Configuración de IoT y escalamiento
+
+Al iniciar un despacho se captura una política térmica por lote y se inicia una lectura normal simulada. Los límites personalizados (mínimo, máximo y minutos) son parámetros académicos, no normas de inocuidad. Se genera riesgo de exposición acumulada prolongada y se señala una incidencia crítica sin resolver a los cinco minutos. Las cuentas de Operarios se consultan mediante un catálogo autorizado para Supervisores.

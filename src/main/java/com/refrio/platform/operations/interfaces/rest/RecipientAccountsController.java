@@ -38,6 +38,15 @@ public class RecipientAccountsController {
             .map(u->new RetailAccount(u.id.toString(),u.username)).toList();
     }
 
+    @GetMapping("/operator-accounts")
+    @Transactional
+    public List<RetailAccount> operators(@AuthenticationPrincipal AuthenticatedUser actor) {
+        supervisor(actor);
+        return em.createQuery("select u from UserEntity u where u.role = :role order by u.username",UserEntity.class)
+            .setParameter("role","Operario").setMaxResults(500).getResultList().stream()
+            .map(u->new RetailAccount(u.id.toString(),u.username)).toList();
+    }
+
     @PatchMapping("/clients/{id}/recipient")
     @Transactional
     public ObjectNode link(@PathVariable String id,@RequestBody LinkRecipientRequest request,

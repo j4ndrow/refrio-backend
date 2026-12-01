@@ -38,6 +38,31 @@ public class OperationalRiskService {
         if(c.matches(".*(bebida|drink).*"))return new Range(2,10);
         return new Range(0,8);
     }
+    public record ThermalPolicy(double min,double max,int exposureMinutes) {
+        public Range range(){return new Range(min,max);}
+    }
+    public static ThermalPolicy policy(JsonNode product){
+        Range defaults=range(str(product,"category"));
+        JsonNode p=product.path("thermalPolicy");
+        return new ThermalPolicy(p.path("min").asDouble(defaults.min()),p.path("max").asDouble(defaults.max()),p.path("exposureMinutes").asInt(5));
+    }
+    public void setThermalPolicy(String id,double min,double max,int minutes,AuthenticatedUser actor){
+        if(!actor.supervisor())throw new com.refrio.platform.shared.domain.ForbiddenOperationException("Solo un Supervisor puede configurar rangos térmicos.");
+        if(!Double.isFinite(min)||!Double.isFinite(max)||min< -100||max>100||min>=max||minutes<1||minutes>1440)throw new DomainException("El mínimo debe ser menor que el máximo, entre -100 y 100 °C; la exposición debe ser de 1 a 1440 minutos.");
+        ObjectNode product=store.get("inventory",id);
+        product.set("thermalPolicy",store.object().put("min",min).put("max",max).put("exposureMinutes",minutes));store.put("inventory",product);
+        event("Política térmica configurada",id,"Configuración académica: "+min+" a "+max+" °C; "+minutes+" min. Responsable: "+actor.username(),"Storage & Telemetry","SUCCESS","Supervisor","THERMAL_POLICY_CHANGED");
+    }
+    public void startShipment(String id,AuthenticatedUser actor){
+        ObjectNode shipment=store.get("shipments",id);ObjectNode policies=store.object();
+        for(JsonNode a:shipment.path("allocations")){
+            String productId=str(a,"productId");var product=store.find("inventory",productId);
+            if(product.isEmpty())continue;
+            ThermalPolicy p=policy(product.get());policies.set(str(a,"batchId"),store.object().put("min",p.min()).put("max",p.max()).put("exposureMinutes",p.exposureMinutes()));
+        }
+        shipment.set("thermalPolicies",policies);store.put("shipments",shipment);
+        configureShipment(id,"normal",actor);
+    }
     private static String str(JsonNode n,String key){return n.path(key).asText("");}
     private static double number(String raw){try{return Double.parseDouble(raw.replace("°C","").replace("°","").replace(",",".").trim());}catch(Exception e){return Double.NaN;}}
     private static String now(){return Instant.now().toString();}
@@ -80,7 +105,7 @@ public class OperationalRiskService {
     }
     public void evaluateTemperature(String productId,String scope,double value){
         String table="Supervisor".equals(scope)?"inventory":"bodeguero-inventory";
-        var product=store.get(table,productId);Range r=range(str(product,"category"));
+        var product=store.get(table,productId);Range r=policy(product).range();
         boolean bad=!r.contains(value);
         risk("TEMPERATURE_OUT_OF_RANGE",productId,scope,"Critical","Temperatura fuera de rango",
             str(product,"name")+" registra "+value+" °C; rango de referencia: "+r.min()+" a "+r.max()+" °C.",
@@ -100,7 +125,7 @@ public class OperationalRiskService {
     public void verifyResolution(String alertId){
         var a=store.find("alerts",alertId);
         if(a.isEmpty())return;
-        if(a.get().path("riskActive").asBoolean(false)&&Set.of("TEMPERATURE_OUT_OF_RANGE","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DELAYED").contains(str(a.get(),"ruleId")))
+        if(a.get().path("riskActive").asBoolean(false)&&Set.of("TEMPERATURE_OUT_OF_RANGE","SHIPMENT_TEMPERATURE","SHIPMENT_NO_SIGNAL","SHIPMENT_DELAYED","SHIPMENT_EXPOSURE").contains(str(a.get(),"ruleId")))
             throw new DomainException("La condición de riesgo continúa activa. Corrígela y vuelve a verificar antes de cerrar la incidencia.");
     }
     @Transactional public void evaluateAll(){
@@ -136,6 +161,13 @@ public class OperationalRiskService {
                     str(batch,"location"),present);
                 if(present&&days<=0)hold(id,scope);
             }catch(java.time.format.DateTimeParseException ignored){}
+        }
+        for(JsonNode alert:store.all("alerts")){
+            if(!"Supervisor".equals(str(alert,"audience"))||!"Critical".equals(str(alert,"severity"))||alert.path("escalated").asBoolean(false))continue;
+            var inc=store.find("incidents",str(alert,"id"));if(inc.isEmpty()||"RESOLVED".equals(str(inc.get(),"status")))continue;
+            try{if(Duration.between(Instant.parse(str(alert,"generatedAt")),at).toMinutes()<5)continue;}catch(Exception e){continue;}
+            ObjectNode escalated=store.copy(alert);escalated.put("escalated",true);escalated.put("escalatedAt",now());store.put("alerts",escalated);
+            event("Incidencia crítica escalada",str(alert,"aggregateId"),"Pendiente de atención del Supervisor durante al menos cinco minutos.","Alerting","WARNING","Supervisor","INCIDENT_ESCALATED");
         }
         for(JsonNode s:store.all("shipments")){
             String id=str(s,"id");if(id.isBlank())continue;
@@ -175,14 +207,16 @@ public class OperationalRiskService {
         }
         ObjectNode s=found.get();
         if("offline".equals(mode))return;
-        boolean bad=false;double sum=0;int count=0;
+        boolean bad=false;boolean prolonged=false;double sum=0;int count=0;
         long maxExposure=0;
         var shipmentReadings=store.all("telemetry");
         for(JsonNode a:s.path("allocations")){
             String productId=str(a,"productId"),batchId=str(a,"batchId");
             var product=store.find("inventory",productId);
             if(product.isEmpty())continue;
-            Range r=range(str(product.get(),"category"));
+            ThermalPolicy fallback=policy(product.get());JsonNode frozen=s.path("thermalPolicies").path(batchId);
+            ThermalPolicy configured=new ThermalPolicy(frozen.path("min").asDouble(fallback.min()),frozen.path("max").asDouble(fallback.max()),frozen.path("exposureMinutes").asInt(fallback.exposureMinutes()));
+            Range r=configured.range();
             double midpoint=(r.min()+r.max())/2;
             JsonNode previous=null;
             for(JsonNode t:shipmentReadings)if(id.equals(str(t,"shipmentId"))&&batchId.equals(str(t,"batchId"))&&(previous==null||str(t,"at").compareTo(str(previous,"at"))>0))previous=t;
@@ -190,7 +224,7 @@ public class OperationalRiskService {
             double value=switch(mode){case "risk"->r.max()+3;case "warming"->Math.min(r.max()+10,last+1);case "cooling"->Math.max(midpoint,last-1);default->midpoint;};
             long exposure=previous==null?0:previous.path("exposureSeconds").asLong(0);
             if(previous!=null&&!previous.path("inRange").asBoolean(true))try{long gap=Duration.between(Instant.parse(str(previous,"at")),Instant.now()).getSeconds();if(gap>=0&&gap<=120)exposure+=gap;}catch(Exception ignored){}
-            maxExposure=Math.max(maxExposure,exposure);
+            maxExposure=Math.max(maxExposure,exposure);prolonged|=!r.contains(value)&&exposure>=configured.exposureMinutes()*60L;
             bad|=!r.contains(value);sum+=value;count++;
             store.put("telemetry",store.object().put("id",UUID.randomUUID().toString()).put("shipmentId",id)
                 .put("batchId",batchId).put("productId",productId).put("audience","Supervisor")
@@ -201,6 +235,7 @@ public class OperationalRiskService {
         event("Lectura de despacho simulada",id,"Lecturas por lote registradas (simulación académica).","Storage & Telemetry","SUCCESS","Supervisor","SHIPMENT_READING");
         risk("SHIPMENT_TEMPERATURE",id,"Supervisor","Critical","Riesgo térmico del despacho",
             "Se detectó una lectura fuera del rango de referencia de la carga. Exposición estimada acumulada: "+(maxExposure/60)+" min.","Inspeccionar, corregir y verificar antes de certificar.",str(s,"route"),bad);
+        risk("SHIPMENT_EXPOSURE",id,"Supervisor","Critical","Exposición térmica prolongada","Se superó el límite de exposición académico de uno o más lotes.","El Supervisor debe evaluar la carga y documentar la disposición.",str(s,"route"),prolonged);
     }
     public void reportDamage(String id,String reason,AuthenticatedUser actor){
         ObjectNode shipment=store.get("shipments",id);
@@ -237,7 +272,7 @@ public class OperationalRiskService {
     }
     private void simulateOne(String id,String mode){
         var item=store.find("inventory",id);if(item.isEmpty())return;
-        Range r=range(str(item.get(),"category"));double value="risk".equals(mode)?r.max()+3:(r.min()+r.max())/2;
+        Range r=policy(item.get()).range();double value="risk".equals(mode)?r.max()+3:(r.min()+r.max())/2;
         ObjectNode product=item.get();product.put("temp",value+"°C");store.put("inventory",product);
         ObjectNode reading=store.object().put("id",UUID.randomUUID().toString()).put("productId",id).put("audience","Supervisor")
             .put("value",value).put("at",now()).put("source","SIMULATED");store.put("telemetry",reading);
