@@ -20,6 +20,9 @@ services:
           property: password
       - key: JWT_SECRET
         generateValue: true
+      # Academic demonstration: permit public operator sign-up.
+      - key: ALLOW_PUBLIC_OPERATOR_SIGNUP
+        value: 'true'
       - key: CORS_ORIGINS
         value: https://j4ndrow.github.io
 
