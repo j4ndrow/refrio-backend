@@ -28,6 +28,12 @@ public class ApiErrorHandler {
     public ResponseEntity<Map<String,Object>> denied(ForbiddenOperationException e,HttpServletRequest request,Locale locale){
         return response(HttpStatus.FORBIDDEN,"FORBIDDEN","error.forbidden",e.getMessage(),request,locale);
     }
+    @ExceptionHandler(com.refrio.platform.iam.application.RegistrationValidationException.class)
+    public ResponseEntity<Map<String,Object>> registration(com.refrio.platform.iam.application.RegistrationValidationException e,Locale locale){
+        Map<String,String> fields=new LinkedHashMap<>();
+        e.fields().forEach((field,key)->fields.put(field,messages.getMessage("registration."+key,null,locale)));
+        return ResponseEntity.badRequest().body(Map.of("code","REGISTRATION_VALIDATION","message",messages.getMessage("registration.review",null,locale),"fieldErrors",e.fields(),"fieldMessages",fields));
+    }
     @ExceptionHandler(DomainException.class)
     public ResponseEntity<Map<String,Object>> domain(DomainException e,HttpServletRequest request,Locale locale){
         return response(HttpStatus.BAD_REQUEST,"DOMAIN_VALIDATION","error.domain",e.getMessage(),request,locale);

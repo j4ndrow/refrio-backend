@@ -45,18 +45,20 @@ public class IamApplicationService {
   return signIn(command.username(),command.password());
  }
  @Transactional public Map<String,Object> register(String username,String email,String password,String firstName,String lastName,String role,String plan,String sede){
-  return registerAccount(username,email,password,firstName,lastName,role,sede,null);
+  return register(new com.refrio.platform.iam.application.commands.RegisterUserCommand(username,email,password,firstName,lastName,role,plan,sede),null);
  }
  private Map<String,Object> registerAccount(String username,String email,String password,String firstName,String lastName,String role,String sede,String invitationCode){
-  if(username==null||username.isBlank()||email==null||!email.contains("@")||password==null||password.length()<8)throw new DomainException("Usuario, correo y contraseña de al menos 8 caracteres son obligatorios");
   String normalizedUsername=username.trim();
   String normalizedEmail=email.trim().toLowerCase(java.util.Locale.ROOT);
-  if(users.usernameExists(normalizedUsername)||users.emailExists(normalizedEmail))throw new DomainException("El usuario o correo ya existe");
+  Map<String,String> errors=new java.util.LinkedHashMap<>();
+  if(users.usernameExists(normalizedUsername)) errors.put("username","USERNAME_TAKEN");
+  if(users.emailExists(normalizedEmail)) errors.put("email","EMAIL_TAKEN");
+  if(!errors.isEmpty()) throw new RegistrationValidationException(errors);
   String selectedRole=role==null?"Minorista":role;
   if("Supervisor".equals(selectedRole)&&!allowSupervisor&&!validCode(invitationCode,supervisorCode))
-   throw new DomainException("Necesitas un código de invitación válido para registrarte como Supervisor");
+   throw new RegistrationValidationException(Map.of("role","ROLE_UNAVAILABLE"));
   if("Operario".equals(selectedRole)&&!allowPublicOperator&&!validCode(invitationCode,operatorCode))
-   throw new DomainException("Necesitas un código de invitación válido para registrarte como Operario");
+   throw new RegistrationValidationException(Map.of("role","ROLE_UNAVAILABLE"));
   UserAccount created=users.save(new UserAccount(null,normalizedUsername,normalizedEmail,passwords.encode(password),firstName==null?"":firstName,lastName==null?"":lastName,selectedRole,"Basico",sede==null?"":sede));
   return Map.of("id",created.id(),"username",created.username(),"message","User created successfully");
  }
