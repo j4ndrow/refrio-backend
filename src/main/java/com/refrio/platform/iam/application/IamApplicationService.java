@@ -14,18 +14,22 @@ import java.security.MessageDigest;
 import java.util.Map;
 @Service
 public class IamApplicationService {
- private final UserAccountRepository users;private final PasswordEncoder passwords;private final TokenService tokens;private final boolean allowSupervisor;
+ private final UserAccountRepository users;private final PasswordEncoder passwords;private final TokenService tokens;private final boolean allowSupervisor,allowPublicOperator;
  private final String supervisorCode,operatorCode;
  @Autowired
  public IamApplicationService(UserAccountRepository users,PasswordEncoder passwords,TokenService tokens,
      @Value("${app.bootstrap.allow-supervisor-registration:false}") boolean allowSupervisor,
      @Value("${REFRIO_SUPERVISOR_INVITATION_CODE:}") String supervisorCode,
-     @Value("${REFRIO_OPERATOR_INVITATION_CODE:}") String operatorCode){
+     @Value("${REFRIO_OPERATOR_INVITATION_CODE:}") String operatorCode,
+     @Value("${app.bootstrap.allow-operator-registration:false}") boolean allowPublicOperator){
   this.users=users;this.passwords=passwords;this.tokens=tokens;this.allowSupervisor=allowSupervisor;
-  this.supervisorCode=supervisorCode;this.operatorCode=operatorCode;
+  this.supervisorCode=supervisorCode;this.operatorCode=operatorCode;this.allowPublicOperator=allowPublicOperator;
+ }
+ public IamApplicationService(UserAccountRepository users,PasswordEncoder passwords,TokenService tokens,boolean allowSupervisor,String supervisorCode,String operatorCode){
+  this(users,passwords,tokens,allowSupervisor,supervisorCode,operatorCode,false);
  }
  public IamApplicationService(UserAccountRepository users,PasswordEncoder passwords,TokenService tokens,boolean allowSupervisor){
-  this(users,passwords,tokens,allowSupervisor,"","");
+  this(users,passwords,tokens,allowSupervisor,"","",false);
  }
 
  @Transactional
@@ -51,7 +55,7 @@ public class IamApplicationService {
   String selectedRole=role==null?"Minorista":role;
   if("Supervisor".equals(selectedRole)&&!allowSupervisor&&!validCode(invitationCode,supervisorCode))
    throw new DomainException("Necesitas un código de invitación válido para registrarte como Supervisor");
-  if("Operario".equals(selectedRole)&&!validCode(invitationCode,operatorCode))
+  if("Operario".equals(selectedRole)&&!allowPublicOperator&&!validCode(invitationCode,operatorCode))
    throw new DomainException("Necesitas un código de invitación válido para registrarte como Operario");
   UserAccount created=users.save(new UserAccount(null,normalizedUsername,normalizedEmail,passwords.encode(password),firstName==null?"":firstName,lastName==null?"":lastName,selectedRole,"Basico",sede==null?"":sede));
   return Map.of("id",created.id(),"username",created.username(),"message","User created successfully");

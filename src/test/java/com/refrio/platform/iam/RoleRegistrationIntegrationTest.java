@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(properties = {
     "app.bootstrap.allow-supervisor-registration=false",
+    "app.bootstrap.allow-operator-registration=false",
     "REFRIO_SUPERVISOR_INVITATION_CODE=supervisor-test-code",
     "REFRIO_OPERATOR_INVITATION_CODE=operator-test-code"
 })

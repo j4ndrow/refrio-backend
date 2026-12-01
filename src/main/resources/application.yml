@@ -40,6 +40,7 @@ app:
     admin-username: ${BOOTSTRAP_ADMIN_USERNAME:}
     admin-password: ${BOOTSTRAP_ADMIN_PASSWORD:}
     allow-supervisor-registration: ${ALLOW_PUBLIC_SUPERVISOR_SIGNUP:false}
+    allow-operator-registration: ${ALLOW_PUBLIC_OPERATOR_SIGNUP:false}
   seed:
     enabled: ${SEED_DEMO:false}
     file: ${SEED_FILE:}
