@@ -36,8 +36,12 @@ public class AlertingApplicationService {
             var stored=documents.find("alerts",id);
             if(stored.isPresent()){
                 var a=stored.get();
+                if(actor.operator()){
+                    var shipment=documents.find("shipments",a.path("aggregateId").asText());
+                    if(shipment.isPresent()){String responsible=shipment.get().path("trackingOperatorId").asText("");if(!responsible.isBlank()&&!responsible.equals(String.valueOf(actor.id())))throw new ForbiddenOperationException("El envío está asignado a otro operario");}
+                }
                 if(!audience.equals(a.path("audience").asText())&&!"ALL".equals(a.path("audience").asText()))throw new ForbiddenOperationException("No autorizado para esta alerta");
-                if(!java.util.Objects.equals(current.subjectId(),a.path("aggregateId").asText()))throw new DomainException("La incidencia no corresponde al elemento afectado.");
+                if(a.hasNonNull("aggregateId")&&!a.path("aggregateId").asText().isBlank()&&!java.util.Objects.equals(current.subjectId(),a.path("aggregateId").asText()))throw new DomainException("La incidencia no corresponde al elemento afectado.");
             }
         }
         if(risks!=null&&"resolve".equals(stage))risks.verifyResolution(id);

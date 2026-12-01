@@ -24,7 +24,7 @@ import java.util.*;
 import java.util.stream.*;
 @Service
 public class OperationsApplicationService {
- private static final List<String> RESOURCES=List.of("inventory","bodeguero-inventory","batches","shipments","clients","suppliers","alerts","incidents","losses","telemetry","events");
+ private static final List<String> RESOURCES=List.of("inventory","bodeguero-inventory","batches","shipments","clients","suppliers","alerts","incidents","losses","telemetry","events","temperature-simulations");
  private final DocumentRepository store;private final UnitOfWorkLock mutex;
  private final ShipmentRepository shipmentRepository;
  private final RecipientIdentityPort recipientIdentities;
@@ -46,8 +46,17 @@ public class OperationsApplicationService {
   ObjectNode data=store.object();for(String key:RESOURCES){ArrayNode list=store.all(key);if(!user.supervisor())list=visible(key,list,user);data.set(key,list);}return data;
  }
  public ArrayNode visible(String key,ArrayNode data,AuthenticatedUser user){
+  if("temperature-simulations".equals(key)&&!user.warehouseStaff())return store.array();
   if(user.supervisor())return data;
   if(user.operator()){
+   if(Set.of("alerts","incidents","events").contains(key)){
+    ArrayNode own=store.array();for(JsonNode item:data){
+     String subject=item.path("aggregateId").asText(item.path("subjectId").asText(""));
+     var shipment=store.find("shipments",subject);
+     if(shipment.isPresent()){String responsible=shipment.get().path("trackingOperatorId").asText("");if(!responsible.isBlank()&&!responsible.equals(String.valueOf(user.id())))continue;}
+     own.add(item);
+    }return own;
+   }
    if(!"shipments".equals(key))return data;
    ArrayNode own=store.array();
    for(JsonNode shipment:data){
@@ -66,6 +75,13 @@ public class OperationsApplicationService {
     case "alerts","incidents"->"Minorista".equals(audience)||"ALL".equals(audience)||user.username().equals(x.path("actor").asText());
     default->false;
    };if(allowed)result.add(x);
+   else if("alerts".equals(key)&&x.path("automatic").asBoolean(false)&&Set.of("SHIPMENT_DELAYED","AMBIENT_HEAT").contains(x.path("ruleId").asText())){
+    var shipment=store.find("shipments",x.path("aggregateId").asText());
+    if(shipment.isPresent()&&String.valueOf(user.id()).equals(shipment.get().path("recipientId").asText())){
+     ObjectNode notice=store.copy(x);notice.put("audience","Minorista");notice.put("readOnly",true);
+     store.find("incidents",x.path("id").asText()).ifPresent(i->notice.put("status",i.path("status").asText("OPEN")));result.add(notice);
+    }
+   }
   }return result;
  }
  @Transactional public ObjectNode execute(String command,ArrayNode args,AuthenticatedUser user){
@@ -192,6 +208,7 @@ public class OperationsApplicationService {
   InventoryProduct currentProduct=productRepository.findById(productId,actor.role()).orElseThrow(()->new DomainException("Producto inexistente"));
   productRepository.save(currentProduct.withTemperature(value),actor.role());
   ObjectNode reading=store.object();reading.put("id",UUID.randomUUID().toString());reading.put("productId",productId);reading.put("audience",actor.inventoryAudience());reading.put("value",value);reading.put("at",now());reading.put("source","MANUAL");store.put("telemetry",reading);
+  if(actor.warehouseStaff()&&store.find("temperature-simulations",productId).isPresent())store.delete("temperature-simulations",productId);
   risks.evaluateTemperature(productId,actor.inventoryAudience(),value);
   event("Lectura manual registrada",productId,"Storage & Telemetry",actor,"SUCCESS",value+" °C",actor.role());return NullNode.getInstance();
  }

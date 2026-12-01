@@ -63,7 +63,7 @@ public class OperationalRiskService {
             return;
         }
         if(existing!=null){
-            existing.put("message",message);existing.put("severity",severity);store.put("alerts",existing);return;
+            if(!message.equals(str(existing,"message"))||!severity.equals(str(existing,"severity"))){existing.put("message",message);existing.put("severity",severity);store.put("alerts",existing);}return;
         }
         String id="ALT-SRV-"+UUID.randomUUID();
         ObjectNode a=store.object().put("id",id).put("type",type).put("time",now()).put("location",location)
@@ -108,10 +108,18 @@ public class OperationalRiskService {
     }
     public void evaluateLocked(){
         Instant at=Instant.now();LocalDate today=LocalDate.now(LIMA);
+        Map<String,JsonNode> latest=new HashMap<>();
+        for(JsonNode reading:store.all("telemetry")){
+            if(!reading.path("value").isNumber())continue;
+            String k=str(reading,"audience")+"|"+str(reading,"productId");
+            JsonNode before=latest.get(k);if(before==null||str(reading,"at").compareTo(str(before,"at"))>0)latest.put(k,reading);
+        }
         for(String scope:List.of("Supervisor","Minorista")){
             String table="Supervisor".equals(scope)?"inventory":"bodeguero-inventory";
             for(JsonNode item:store.all(table)){
                 String id=str(item,"id");if(id.isBlank())continue;
+                JsonNode reading=latest.get(scope+"|"+id);
+                if(reading!=null)evaluateTemperature(id,scope,reading.path("value").asDouble());
                 double stock=number(str(item,"stock"));
                 risk("LOW_STOCK",id,scope,stock<=0?"Critical":"Medium","Stock insuficiente",
                     str(item,"name")+": "+str(item,"stock")+" unidades disponibles.","Planificar reposición.",str(item,"warehouse"),Double.isFinite(stock)&&stock<=20);
@@ -131,6 +139,7 @@ public class OperationalRiskService {
         }
         for(JsonNode s:store.all("shipments")){
             String id=str(s,"id");if(id.isBlank())continue;
+            if(!activeShipment(s))risk("AMBIENT_HEAT",id,"Supervisor","Medium","Riesgo ambiental","","","",false);
             boolean delayed=activeShipment(s)&&("Delayed".equals(str(s,"status"))||overdue(str(s,"eta"),at));
             risk("SHIPMENT_DELAYED",id,"Supervisor","Medium","Despacho retrasado",
                 "El despacho "+id+" superó su hora estimada o fue marcado como retrasado.",
