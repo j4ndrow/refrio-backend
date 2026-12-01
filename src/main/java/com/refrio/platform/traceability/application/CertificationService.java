@@ -64,7 +64,8 @@ public class CertificationService {
   certificate.put("batchCode",shipment.path("allocations").path(0).path("batchId").asText());certificate.put("productName",shipment.path("product").asText());
   certificate.put("minTemp",evidence.min());certificate.put("maxTemp",evidence.max());certificate.put("avgTemp",evidence.average());certificate.put("samples",evidence.samples());
   certificate.put("startDate",shipment.path("createdAt").asText());certificate.put("endDate",end.toString());certificate.put("warehouseName","Refrio");
-  certificate.put("losses",0);certificate.put("qrCode","REFRIO-CERT-"+id);
+  int losses=0;for(JsonNode allocation:shipment.path("allocations")){int actual=0;for(JsonNode q:shipment.path("receipt").path("quantities"))if(allocation.path("batchId").asText().equals(q.path("batchId").asText()))actual=q.path("quantity").asInt();losses+=Math.max(0,allocation.path("quantity").asInt()-actual);}
+  certificate.put("losses",losses);certificate.put("qrCode","REFRIO-CERT-"+id);
   // Integrity digest, not a digitally signed certificate.
   certificate.put("digitalSignature",checksum(shipmentId+"|"+id+"|"+evidence.min()+"|"+evidence.max()+"|"+evidence.average()));
   certificate.put("signatureType","SHA-256-CHECKSUM-NOT-A-DIGITAL-SIGNATURE");
@@ -73,8 +74,10 @@ public class CertificationService {
       evidence.min(),evidence.max(),evidence.average(),evidence.samples(),
       certificate.path("startDate").asText(),certificate.path("endDate").asText(),
       certificate.path("warehouseName").asText(),certificate.path("qrCode").asText(),
-      certificate.path("digitalSignature").asText(),certificate.path("signatureType").asText(),0);
-  certificates.save(aggregate);ObjectNode persisted=store.get("certificates",id);persisted.put("evidenceMode",simulatedEvidence?"SIMULATED":"MANUAL_OR_LEGACY");store.put("certificates",persisted);return persisted;
+      certificate.path("digitalSignature").asText(),certificate.path("signatureType").asText(),losses);
+  certificates.save(aggregate);ObjectNode persisted=store.get("certificates",id);persisted.put("evidenceMode",simulatedEvidence?"SIMULATED":"MANUAL_OR_LEGACY");
+  boolean deviation=false;for(JsonNode reading:store.all("telemetry"))if(shipmentId.equals(reading.path("shipmentId").asText())&&reading.has("inRange")&&!reading.path("inRange").asBoolean())deviation=true;
+  persisted.put("thermalOutcome",deviation?"DEVIATIONS_RECORDED":"NO_DEVIATIONS_RECORDED");store.put("certificates",persisted);return persisted;
  }
  @Transactional(readOnly=true) public ArrayNode all(AuthenticatedUser user){ArrayNode result=store.array();for(JsonNode x:store.all("certificates")){
   ObjectNode shipment=store.get("shipments",x.path("shipmentId").asText());if(user.supervisor()||String.valueOf(user.id()).equals(shipment.path("recipientId").asText()))result.add(x);

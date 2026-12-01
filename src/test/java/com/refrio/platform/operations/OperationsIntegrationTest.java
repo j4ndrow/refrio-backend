@@ -51,7 +51,9 @@ class OperationsIntegrationTest {
   ArrayNode received=store.array();received.add(line.deepCopy().put("batchId","TEST-B1"));
   ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer);
   assertEquals("Delivered",store.get("shipments",id).path("status").asText());
-  assertEquals("5",store.get("bodeguero-inventory","TEST-P1").path("stock").asText());
+  assertEquals(1,ops.snapshot(retailer).path("bodeguero-inventory").size());
+  assertEquals(0,ops.snapshot(new AuthenticatedUser(99999L,"other","Minorista")).path("bodeguero-inventory").size());
+  assertEquals("5",store.get("bodeguero-inventory","RET-"+retailer.id()+"-TEST-P1").path("stock").asText());
   assertThrows(RuntimeException.class,()->ops.execute("receiveShipment",store.array().add(id).add("accepted").add(received).add(""),retailer));
  }
  @Test void invalidScanDoesNotConsumeStock(){

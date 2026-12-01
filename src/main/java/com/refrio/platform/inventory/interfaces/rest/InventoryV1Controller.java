@@ -16,19 +16,20 @@ import java.util.List;
 @RestController @RequestMapping("/api/v1/inventory")
 public class InventoryV1Controller {
     private final InventoryQueryService queries;
+    @org.springframework.beans.factory.annotation.Autowired private com.refrio.platform.inventory.application.RetailOwnership ownership;
     private final InventoryCommandService commands;
     public InventoryV1Controller(InventoryQueryService queries,InventoryCommandService commands){this.queries=queries;this.commands=commands;}
     @GetMapping("/products") public List<InventoryProduct> products(@AuthenticationPrincipal AuthenticatedUser principal){
-        return queries.products(principal.inventoryAudience());
+        return queries.products(principal.inventoryAudience()).stream().filter(p->principal.warehouseStaff()||ownership.product(p.id(),principal)).toList();
     }
     @GetMapping("/products/{id}") public InventoryProduct product(@PathVariable String id,@AuthenticationPrincipal AuthenticatedUser principal){
-        return queries.product(principal.inventoryAudience(),id);
+        ownership.requireProduct(id,principal);return queries.product(principal.inventoryAudience(),id);
     }
     @GetMapping("/batches") public List<StockBatch> batches(@AuthenticationPrincipal AuthenticatedUser principal){
-        return queries.batches(principal.inventoryAudience());
+        return queries.batches(principal.inventoryAudience()).stream().filter(b->principal.warehouseStaff()||ownership.batch(b.id(),principal)).toList();
     }
     @GetMapping("/batches/fefo") public List<StockBatch> fefo(@AuthenticationPrincipal AuthenticatedUser principal){
-        return queries.dispatchableLots(principal.inventoryAudience());
+        return queries.dispatchableLots(principal.inventoryAudience()).stream().filter(b->principal.warehouseStaff()||ownership.batch(b.id(),principal)).toList();
     }
     @PostMapping("/products") @ResponseStatus(HttpStatus.CREATED)
     public InventoryProduct createProduct(@RequestBody CreateProductCommand command,@AuthenticationPrincipal AuthenticatedUser actor){
