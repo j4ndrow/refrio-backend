@@ -25,6 +25,9 @@ services:
         value: 'true'
       - key: REFRIO_MONITORING_SCHEDULED
         value: 'true'
+      # SMTP is optional in the academic deployment; retain all other health checks.
+      - key: MANAGEMENT_HEALTH_MAIL_ENABLED
+        value: 'false'
       - key: CORS_ORIGINS
         value: https://j4ndrow.github.io
 
